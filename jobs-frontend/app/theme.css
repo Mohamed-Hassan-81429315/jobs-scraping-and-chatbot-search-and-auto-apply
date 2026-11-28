@@ -1,0 +1,95 @@
+/* =========================================================
+   Theme: import AFTER globals.css in app/layout.js
+   Dark stays the default look; light is applied via
+   <html data-theme="light"> (set before paint by the inline script).
+   ========================================================= */
+
+:root { color-scheme: dark; }
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f6f7fb;
+  --text: #0f172a;
+  --muted: #5b6480;
+  --panel: #ffffff;
+  --line: #dde1ee;
+  --accent: #0d9488;
+  --accent2: #4f46e5;
+}
+
+/* Surfaces that hard-code dark colours in the original CSS */
+:root[data-theme="light"] body { background: var(--bg); color: var(--text); }
+:root[data-theme="light"] .site-header { background: color-mix(in srgb, #ffffff 82%, transparent); }
+:root[data-theme="light"] .auth-card { background: #ffffff; box-shadow: 0 24px 60px -28px rgba(79, 70, 229, .35); }
+:root[data-theme="light"] .usermenu-panel { background: #ffffff; box-shadow: 0 24px 60px -20px rgba(15, 23, 42, .25); }
+:root[data-theme="light"] .usermenu-panel a:hover,
+:root[data-theme="light"] .usermenu-panel button:hover { background: rgba(15, 23, 42, .06); }
+:root[data-theme="light"] .fld label { color: #1e293b; }
+:root[data-theme="light"] .fld input { background: #f8fafc; }
+:root[data-theme="light"] .fld .err { color: #b91c1c; }
+:root[data-theme="light"] .alert { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
+:root[data-theme="light"] .alert.ok { background: #ecfdf5; border-color: #a7f3d0; color: #065f46; }
+:root[data-theme="light"] .btn-solid,
+:root[data-theme="light"] .auth-submit,
+:root[data-theme="light"] .avatar { color: #ffffff; }
+:root[data-theme="light"] .btn-ghost:hover { background: rgba(15, 23, 42, .05); }
+
+/* Smooth colour changes for browsers without View Transitions */
+@media (prefers-reduced-motion: no-preference) {
+  body, .site-header, .auth-card, .usermenu-panel, .fld input {
+    transition: background-color .3s ease, color .3s ease, border-color .3s ease;
+  }
+}
+
+/* Circular reveal (driven from ThemeToggle.js) */
+::view-transition-old(root),
+::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
+::view-transition-old(root) { z-index: 1; }
+::view-transition-new(root) { z-index: 2; }
+
+/* ---------- Header layout ---------- */
+.header-actions { display: flex; align-items: center; gap: 10px; }
+
+/* ---------- Sun / Moon toggle ---------- */
+.theme-toggle {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  cursor: pointer;
+  transition: background-color .2s ease, border-color .2s ease, transform .15s ease;
+}
+.theme-toggle:hover { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
+.theme-toggle:active { transform: scale(.92); }
+.theme-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.theme-ico { width: 22px; height: 22px; overflow: visible; }
+
+.theme-ico .sun-core,
+.theme-ico .sun-rays,
+.theme-ico .moon-cut {
+  transition: transform .55s cubic-bezier(.2, .8, .2, 1), opacity .4s ease;
+}
+.theme-ico .sun-core,
+.theme-ico .sun-rays { transform-origin: 12px 12px; }
+
+/* Light = sun */
+:root[data-theme="light"] .theme-ico { color: #f59e0b; }
+:root[data-theme="light"] .theme-ico .moon-cut { transform: translate(24px, -12px); }
+:root[data-theme="light"] .theme-ico .sun-core { transform: scale(1); }
+:root[data-theme="light"] .theme-ico .sun-rays { transform: rotate(0deg) scale(1); opacity: 1; }
+
+/* Dark = moon */
+:root:not([data-theme="light"]) .theme-ico { color: #c7d2fe; }
+:root:not([data-theme="light"]) .theme-ico .moon-cut { transform: translate(6px, -5px); }
+:root:not([data-theme="light"]) .theme-ico .sun-core { transform: scale(1.75); }
+:root:not([data-theme="light"]) .theme-ico .sun-rays { transform: rotate(90deg) scale(.3); opacity: 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  .theme-ico .sun-core, .theme-ico .sun-rays, .theme-ico .moon-cut, .theme-toggle { transition: none; }
+}

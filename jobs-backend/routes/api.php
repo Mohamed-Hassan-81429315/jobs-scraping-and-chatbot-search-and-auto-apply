@@ -49,3 +49,5 @@ Route::prefix('profile')->middleware('auth:sanctum')->group(function () {
     Route::post('/cv/autofill', [\App\Http\Controllers\ProfileController::class, 'autofill'])->middleware('throttle:20,1');
     Route::delete('/cv', [\App\Http\Controllers\ProfileController::class, 'deleteCv']);
 });
+
+require __DIR__ . '/profile_api.php';
