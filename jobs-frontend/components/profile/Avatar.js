@@ -9,11 +9,17 @@ export default function Avatar({ profile, size = 96 }) {
       <img
         className="pf-avatar"
         style={style}
-        src={`/profile-api/profile/photo?v=${profile.photo_version}`}
+        src={`/profile-api/account-profile/photo?v=${profile.photo_version}`}
         alt={`${profile.name}'s photo`}
         width={size}
         height={size}
       />
+    );
+  }
+  if (profile.shared_avatar) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img className="pf-avatar" style={style} src={profile.shared_avatar} alt={`${profile.name}'s photo`} width={size} height={size} />
     );
   }
   return <span className="pf-avatar pf-avatar--initials" style={style} aria-hidden="true">{initials(profile.name)}</span>;

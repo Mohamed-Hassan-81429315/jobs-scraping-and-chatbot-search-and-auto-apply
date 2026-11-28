@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { getUser } from '../../lib/auth';
-import { getProfile, formatDate } from '../../lib/profile';
+import { getProfile, formatDate } from '../../lib/account-profile';
 import LogoutButton from '../../components/LogoutButton';
 import Avatar from '../../components/profile/Avatar';
 import RevealNumber from '../../components/profile/RevealNumber';

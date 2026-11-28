@@ -15,7 +15,7 @@ export default function RevealNumber({ masked }) {
     if (value) { setValue(null); return; }
     setBusy(true); setError('');
     try {
-      const res = await fetch('/profile-api/profile/national-number', { credentials: 'same-origin' });
+      const res = await fetch('/profile-api/account-profile/national-number', { credentials: 'same-origin' });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.national_number) throw new Error();
       setValue(data.national_number);

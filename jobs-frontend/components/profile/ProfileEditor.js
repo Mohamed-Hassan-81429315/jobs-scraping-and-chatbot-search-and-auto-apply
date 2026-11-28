@@ -4,7 +4,7 @@ import { useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Avatar from './Avatar';
 
-const API = '/profile-api/profile';
+const API = '/profile-api/account-profile';
 const MAX_PHOTO = 3 * 1024 * 1024;
 const MAX_CV = 5 * 1024 * 1024;
 const LABELS = {
@@ -173,6 +173,9 @@ export default function ProfileEditor({ initial }) {
   return (
     <div className="pf-editor">
       <div className={`pf-notice ${notice.kind ? `pf-notice--${notice.kind}` : ''}`} role="status" aria-live="polite">{notice.text}</div>
+      {profile.from_shared?.length > 0 && (
+        <p className="hint">Pre-filled from your public profile: {profile.from_shared.join(', ')}. Press Save to keep them here.</p>
+      )}
 
       <section className="pf-card" aria-labelledby="ed-photo">
         <h2 id="ed-photo">Photo</h2>
@@ -202,7 +205,7 @@ export default function ProfileEditor({ initial }) {
               <button type="button" className="btn btn--ghost" disabled={busy === 'autofill'} onClick={runAutofill}>
                 {busy === 'autofill' ? 'Reading...' : 'Auto-fill from CV'}
               </button>
-              <a className="btn btn--ghost" href="/profile-api/profile/cv" download>Download</a>
+              <a className="btn btn--ghost" href="/profile-api/account-profile/cv" download>Download</a>
               <button type="button" className="btn btn--ghost" disabled={busy === 'cv'} onClick={removeCv}>Remove</button>
             </>
           )}

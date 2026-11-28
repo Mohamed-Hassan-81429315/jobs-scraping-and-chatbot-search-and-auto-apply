@@ -1,0 +1,3129 @@
+DEBUG BUNDLE  2026-11-28 19:37
+root: /home/engineer-mohamed-hassan/Jobs and chatbot
+
+=== STATIC FINDINGS ===
+[WARN] jobs-frontend/components/auth/ResetOtpForm.js: uses form action AND manual navigation (router.push / window.location) -> double navigation
+
+=== VERSIONS ===
+jobs-frontend@0.1.0 /home/engineer-mohamed-hassan/Jobs and chatbot/jobs-frontend
+├── next@16.4.6
+├── react-dom@19.3.0
+└── react@19.3.0
+PHP 8.5.4 (cli) (built: Nov 19 2026 00:22:49) (NTS)
+
+=== php artisan route:list --path=profile ===
+GET|HEAD  api/profile ............................... ProfileController@show
+  PUT       api/profile ............................. ProfileController@update
+  PUT       api/profile/avatar ...................... ProfileController@avatar
+  GET|HEAD  api/profile/cv ...................... ProfileController@downloadCv
+  POST      api/profile/cv ........................ ProfileController@uploadCv
+  DELETE    api/profile/cv ........................ ProfileController@deleteCv
+  POST      api/profile/cv/autofill ............... ProfileController@autofill
+  GET|HEAD  api/profile/national-number ..... ProfileController@nationalNumber
+  GET|HEAD  api/profile/photo ........................ ProfileController@photo
+  POST      api/profile/photo .................. ProfileController@uploadPhoto
+  DELETE    api/profile/photo .................. ProfileController@deletePhoto
+  GET|HEAD  api/profile/public/{slug} ........... ProfileController@publicShow
+
+                                                           Showing [12] routes
+
+=== git status (short) ===
+
+
+=== FILES ===
+
+----- FILE: jobs-frontend/app/reset-password/page.js -----
+import Link from 'next/link';
+import { redirect } from 'next/navigation';
+import { cookies } from 'next/headers';
+import { getUser } from '../../lib/auth';
+import AuthShell from '../../components/auth/AuthShell';
+import ResetOtpForm from '../../components/auth/ResetOtpForm';
+import ResendCodeControl from '../../components/auth/ResendCodeControl';
+import CopyCodeButton from '../../components/auth/CopyCodeButton';
+
+export const metadata = {
+  title: 'Enter your code',
+  description: 'Enter the 6-digit code from your email and choose a new password.',
+  robots: { index: false, follow: false },
+  referrer: 'no-referrer', // the address may carry a one-time code: never leak it
+  alternates: { canonical: '/reset-password' },
+};
+
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export default async function ResetPasswordPage({ searchParams }) {
+  if (await getUser()) redirect('/');
+  const sp = await searchParams;
+  const jar = await cookies();
+  const email = String(sp?.email ?? jar.get('reset_email')?.value ?? '').trim().toLowerCase();
+  if (!EMAIL.test(email)) redirect('/forgot-password');
+
+  // The email button adds ?code=123456. Only exactly six digits are accepted.
+  const rawCode = String(sp?.code ?? '').trim();
+  const code = /^\d{6}$/.test(rawCode) ? rawCode : '';
+
+  const requestedAt = Number(sp?.sentAt ?? jar.get('reset_sent_at')?.value ?? 0);
+  const sentAt = Number.isSafeInteger(requestedAt) && requestedAt > 0 && requestedAt < 4_102_444_800_000
+    ? requestedAt
+    : 0;
+
+  return (
+    <AuthShell
+      title="Enter your code"
+      lead={`If ${email} has an account, we sent it a 6-digit code. It expires in 10 minutes.`}
+      footer={<Link href="/" prefetch={false}>Back to sign in</Link>}
+    >
+      <ResetOtpForm email={email} initialCode={code} />
+      <CopyCodeButton initialCode={code} />
+      <ResendCodeControl email={email} initialSentAt={sentAt} />
+    </AuthShell>
+  );
+}
+
+
+----- FILE: jobs-frontend/app/forgot-password/page.js -----
+import Link from 'next/link';
+import { redirect } from 'next/navigation';
+import { getUser } from '../../lib/auth';
+import AuthShell from '../../components/auth/AuthShell';
+import ForgotOtpForm from '../../components/auth/ForgotOtpForm';
+
+export const metadata = {
+  title: 'Reset your password',
+  description: 'Get a 6-digit code by email to reset your password.',
+  robots: { index: false, follow: false },
+  alternates: { canonical: '/forgot-password' },
+};
+
+export default async function ForgotPasswordPage() {
+  if (await getUser()) redirect('/');
+
+  return (
+    <AuthShell
+      title="Reset your password"
+      lead="Enter your email and we will send you a 6-digit code."
+      footer={<Link href="/" prefetch={false}>Back to sign in</Link>}
+    >
+      <ForgotOtpForm />
+    </AuthShell>
+  );
+}
+
+
+----- FILE: jobs-frontend/proxy.js -----
+import { NextResponse } from 'next/server';
+
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const MAX_AGE = 15 * 60; // seconds; the code itself expires in 10 minutes
+
+// Keeps the address out of the address bar, history and screenshots:
+// move it into an HttpOnly cookie and redirect to a clean URL.
+export function proxy(request) {
+  const { nextUrl } = request;
+  const params = nextUrl.searchParams;
+  if (!params.has('email') && !params.has('sentAt')) return NextResponse.next();
+
+  const email = (params.get('email') || '').trim().toLowerCase();
+  const sentAt = params.get('sentAt') || '';
+
+  const clean = nextUrl.clone();
+  clean.searchParams.delete('email');
+  clean.searchParams.delete('sentAt');
+
+  const response = NextResponse.redirect(clean, 307);
+  response.headers.set('Cache-Control', 'no-store');
+
+  const options = {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production',
+    path: '/reset-password',
+    maxAge: MAX_AGE,
+  };
+  if (EMAIL.test(email) && email.length <= 254) {
+    response.cookies.set('reset_email', email, options);
+    if (/^\d{10,15}$/.test(sentAt)) response.cookies.set('reset_sent_at', sentAt, options);
+  }
+  return response;
+}
+
+export const config = { matcher: ['/reset-password'] };
+
+
+----- FILE: jobs-frontend/app/auth/otp-actions.js -----
+"use server";
+
+import { redirect } from 'next/navigation';
+import { api } from '../../lib/auth';
+
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const clean = (value) => String(value ?? '').trim();
+const state = (extra = {}) => ({ errors: {}, error: '', success: '', values: {}, ...extra });
+
+function firstErrors(data) {
+  const out = {};
+  for (const [field, messages] of Object.entries(data?.errors ?? {})) {
+    out[field] = Array.isArray(messages) ? messages[0] : String(messages);
+  }
+  return out;
+}
+
+function failure(res, values) {
+  if (res.status === 429) return state({ error: 'Too many attempts. Wait a minute and try again.', values });
+  if (res.status === 422) {
+    const errors = firstErrors(res.data);
+    return state({ errors, error: Object.keys(errors).length ? '' : res.data?.message || 'Please check the form.', values });
+  }
+  return state({ error: 'Something went wrong. Please try again.', values });
+}
+
+/** Request a code without navigating; the client shows its confirmation dialog. */
+export async function requestOtpAction(_prev, formData) {
+  const email = clean(formData.get('email')).toLowerCase();
+  const values = { email };
+  if (!EMAIL.test(email)) return state({ errors: { email: 'Enter a valid email address.' }, values });
+
+  const res = await api('/auth/forgot-password', { method: 'POST', body: { email } });
+  if (!res.ok) return failure(res, values);
+
+  return state({ email, sentAt: Date.now(), success: 'code-requested', values });
+}
+
+/** Resend a code; the backend remains authoritative for its one-minute cooldown. */
+export async function resendOtpAction(_prev, formData) {
+  const email = clean(formData.get('email')).toLowerCase();
+  const values = { email };
+  if (!EMAIL.test(email)) return state({ errors: { email: 'Enter a valid email address.' }, values });
+
+  const res = await api('/auth/forgot-password', { method: 'POST', body: { email } });
+  if (!res.ok) return failure(res, values);
+
+  return state({ email, sentAt: Date.now(), success: 'resend-requested', values });
+}
+
+/** Reset form: code + new password. On success the user signs in again with the new password. */
+export async function resetWithOtpAction(_prev, formData) {
+  const email = clean(formData.get('email')).toLowerCase();
+  const code = clean(formData.get('code')).replace(/\D/g, '').slice(0, 6);
+  const password = String(formData.get('password') ?? '');
+  const password_confirmation = String(formData.get('password_confirmation') ?? '');
+  const values = { code };
+
+  if (!EMAIL.test(email)) return state({ errors: { email: 'Enter a valid email address.' }, values });
+  if (code.length !== 6) return state({ errors: { code: 'Enter the 6-digit code from the email.' }, values });
+
+  const res = await api('/auth/reset-password', {
+    method: 'POST',
+    body: { email, code, password, password_confirmation },
+  });
+  if (!res.ok) return failure(res, values);
+  redirect('/?reset=1');
+}
+
+
+----- FILE: jobs-frontend/app/layout.js -----
+import './globals.css';
+import './theme.css';
+import Link from 'next/link';
+import { Inter, Space_Grotesk } from 'next/font/google';
+import { BRAND } from '../lib/brand';
+import { LogoMark } from '../components/Logo';
+import UserMenu from '../components/UserMenu';
+import ThemeToggle from '../components/ThemeToggle';
+
+const body = Inter({ subsets: ['latin'], variable: '--font-body', display: 'swap' });
+const display = Space_Grotesk({ subsets: ['latin'], variable: '--font-display', display: 'swap' });
+
+const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000';
+const DEFAULT_TITLE = `${BRAND.name}: ${BRAND.tagline} Search jobs from every platform`;
+
+export const metadata = {
+  metadataBase: new URL(SITE_URL),
+  title: { default: DEFAULT_TITLE, template: `%s | ${BRAND.name}` },
+  description: BRAND.description,
+  applicationName: BRAND.name,
+  openGraph: {
+    type: 'website',
+    siteName: BRAND.name,
+    title: DEFAULT_TITLE,
+    description: BRAND.description,
+    url: '/',
+  },
+  twitter: { card: 'summary_large_image' },
+  robots: { index: true, follow: true },
+};
+
+export const viewport = {
+  themeColor: [
+    { media: '(prefers-color-scheme: dark)', color: '#080c1a' },
+    { media: '(prefers-color-scheme: light)', color: '#f6f7fb' },
+  ],
+  colorScheme: 'dark light',
+};
+
+const organization = {
+  '@context': 'https://schema.org',
+  '@type': 'Organization',
+  name: BRAND.name,
+  url: SITE_URL,
+  logo: `${SITE_URL}/icon.svg`,
+  description: BRAND.description,
+};
+
+// Runs before first paint so there is no flash of the wrong theme.
+// Saved choice wins; otherwise follow the operating system.
+const THEME_INIT = `(function(){try{var t=localStorage.getItem('theme');if(t!=='light'&&t!=='dark'){t=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark'}var r=document.documentElement;r.dataset.theme=t;r.style.colorScheme=t}catch(e){document.documentElement.dataset.theme='dark'}})();`;
+
+export default function RootLayout({ children }) {
+  return (
+    <html lang="en" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT }} />
+      </head>
+      <body className={`${body.variable} ${display.variable}`}>
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(organization).replace(/</g, '\\u003c') }}
+        />
+        <a className="skip" href="#main">Skip to content</a>
+        <header className="site-header">
+          <div className="wrap">
+            <Link href="/" className="brand" aria-label={`${BRAND.name} home`}>
+              <span className="brand-mark"><LogoMark /></span>
+              <span>{BRAND.parts[0]}<b>{BRAND.parts[1]}</b></span>
+            </Link>
+            <nav className="nav" aria-label="Main">
+              <Link href="/?remote=1" prefetch={false}>Remote jobs</Link>
+              <Link href="/?posted=24h" prefetch={false}>New today</Link>
+            </nav>
+            <div className="header-actions">
+              <ThemeToggle />
+              <UserMenu />
+            </div>
+          </div>
+        </header>
+        {children}
+        <footer className="site-footer">
+          <div className="wrap">
+            <p>
+              © {new Date().getFullYear()} {BRAND.name}. Listings are collected from public sources and licensed
+              data providers; you apply on the original site.
+            </p>
+          </div>
+        </footer>
+      </body>
+    </html>
+  );
+}
+
+
+----- FILE: jobs-frontend/components/auth/AuthShell.js -----
+export default function AuthShell({ title, lead, footer, children }) {
+  return (
+    <main id="main" className="auth-wrap">
+      <div className="auth-card">
+        <h1>{title}</h1>
+        <p className="lead">{lead}</p>
+        {children}
+        {footer && <p className="auth-foot">{footer}</p>}
+      </div>
+    </main>
+  );
+}
+
+
+----- FILE: jobs-frontend/components/auth/CopyCodeButton.js -----
+'use client';
+
+import { useEffect, useState } from 'react';
+
+const SIX_DIGITS = /^\d{6}$/;
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+}
+
+export default function CopyCodeButton({ initialCode = '' }) {
+  const [code, setCode] = useState('');
+  const [status, setStatus] = useState('idle'); // idle | copied | failed
+
+  // The email link carries the code in the #fragment. Read it, fill the field,
+  // then remove it from the address bar so it never sits in history or screenshots.
+  useEffect(() => {
+    const fromHash = new URLSearchParams(window.location.hash.slice(1)).get('code') || '';
+    const found = SIX_DIGITS.test(fromHash) ? fromHash : SIX_DIGITS.test(initialCode) ? initialCode : '';
+    if (window.location.hash) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+    if (!found) return;
+    const input = document.getElementById('code');
+    if (input) input.value = found;
+    Promise.resolve().then(() => setCode(found));
+  }, [initialCode]);
+
+  if (!code) return null;
+
+  async function onClick() {
+    setStatus((await copyText(code)) ? 'copied' : 'failed');
+  }
+
+  const label =
+    status === 'copied' ? 'Code copied ✓'
+    : status === 'failed' ? "Couldn't copy: select the code and copy it"
+    : 'Copy OTP code';
+
+  return (
+    <button
+      type="button"
+      className="btn-ghost"
+      onClick={onClick}
+      aria-live="polite"
+      style={{ width: '100%', marginTop: 12 }}
+    >
+      {label}
+    </button>
+  );
+}
+
+
+----- FILE: jobs-frontend/components/auth/Field.js -----
+export default function Field({
+  id,
+  name,
+  label,
+  type = 'text',
+  autoComplete,
+  defaultValue,
+  error,
+  hint,
+  required = true,
+  maxLength,
+  minLength,
+  inputMode,
+  pattern,
+  autoFocus = false,
+}) {
+  const describedBy = error ? `${id}-err` : hint ? `${id}-hint` : undefined;
+
+  return (
+    <div className="fld">
+      <label htmlFor={id}>{label}</label>
+      <input
+        id={id}
+        name={name}
+        type={type}
+        autoComplete={autoComplete}
+        defaultValue={defaultValue}
+        required={required}
+        maxLength={maxLength}
+        minLength={minLength}
+        inputMode={inputMode}
+        pattern={pattern}
+        autoFocus={autoFocus}
+        aria-invalid={error ? 'true' : undefined}
+        aria-describedby={describedBy}
+      />
+      {error ? (
+        <p className="err" id={`${id}-err`}>{error}</p>
+      ) : hint ? (
+        <p className="hint" id={`${id}-hint`}>{hint}</p>
+      ) : null}
+    </div>
+  );
+}
+
+
+----- FILE: jobs-frontend/components/auth/ForgotOtpForm.js -----
+"use client";
+
+import { useActionState } from 'react';
+import { requestOtpAction } from '../../app/auth/otp-actions';
+import Field from './Field';
+import SubmitButton from './SubmitButton';
+import OtpSentDialog from './OtpSentDialog';
+
+const INITIAL = { errors: {}, error: '', success: '', values: {} };
+
+export default function ForgotOtpForm() {
+  const [state, action] = useActionState(requestOtpAction, INITIAL);
+
+  return (
+    <>
+      <form action={action} className="auth-form">
+        {state.error && <p className="alert" role="alert">{state.error}</p>}
+        <Field
+          id="email"
+          name="email"
+          type="email"
+          label="Email"
+          autoComplete="email"
+          defaultValue={state.values.email}
+          error={state.errors.email}
+          maxLength={255}
+          autoFocus
+        />
+        <SubmitButton pendingLabel="Sending code...">Send code</SubmitButton>
+      </form>
+      {state.email && state.sentAt ? <OtpSentDialog email={state.email} sentAt={state.sentAt} /> : null}
+    </>
+  );
+}
+
+
+----- FILE: jobs-frontend/components/auth/LoginForm.js -----
+"use client";
+
+import { useActionState } from 'react';
+import { loginAction } from '../../app/auth/actions';
+import Field from './Field';
+import PasswordField from './PasswordField';
+import SubmitButton from './SubmitButton';
+
+const INITIAL = { errors: {}, error: '', success: '', values: {} };
+
+export default function LoginForm({ next = '/' }) {
+  const [state, action] = useActionState(loginAction, INITIAL);
+
+  return (
+    <form action={action} className="auth-form">
+      {state.error && <p className="alert" role="alert">{state.error}</p>}
+      <input type="hidden" name="next" value={next} />
+
+      <Field
+        id="email"
+        name="email"
+        type="email"
+        label="Email"
+        autoComplete="email"
+        defaultValue={state.values.email}
+        error={state.errors.email}
+        maxLength={255}
+        autoFocus
+      />
+      <PasswordField
+        id="password"
+        name="password"
+        label="Password"
+        autoComplete="current-password"
+        error={state.errors.password}
+      />
+
+      <SubmitButton pendingLabel="Logging in...">Log in</SubmitButton>
+    </form>
+  );
+}
+
+
+----- FILE: jobs-frontend/components/auth/LoginView.js -----
+import Link from 'next/link';
+import AuthShell from './AuthShell';
+import LoginForm from './LoginForm';
+
+function safeNext(value) {
+  const v = typeof value === 'string' ? value : '/';
+  return v.startsWith('/') && !v.startsWith('//') && !v.includes('\\') ? v : '/';
+}
+
+/**
+ * The login screen. Rendered at "/" for visitors who are not logged in,
+ * and at "/login" (used by ?next= redirects). One component, so they never drift apart.
+ * params = the page's searchParams: next, registered=1, reset=1
+ */
+export default function LoginView({ params = {} }) {
+  const next = safeNext(params.next);
+  const registered = params.registered === '1';
+  const reset = params.reset === '1';
+
+  const title = registered ? 'Account created' : reset ? 'Password updated' : 'Welcome back';
+  const lead = registered
+    ? 'Your account is ready. Log in to continue.'
+    : reset
+      ? 'Your password was changed. Log in with the new one.'
+      : 'Log in to continue.';
+
+  return (
+    <AuthShell
+      title={title}
+      lead={lead}
+      footer={
+        <>
+          New here?{' '}
+          <Link href={`/register?next=${encodeURIComponent(next)}`} prefetch={false}>Create an account</Link>
+        </>
+      }
+    >
+      <LoginForm next={next} />
+      {/* If LoginForm already shows a "Forgot password?" link, delete this paragraph. */}
+      <p className="auth-forgot">
+        <Link href="/forgot-password" prefetch={false}>Forgot your password?</Link>
+      </p>
+    </AuthShell>
+  );
+}
+
+
+----- FILE: jobs-frontend/components/auth/OtpSentDialog.js -----
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import ResendCodeControl from './ResendCodeControl';
+import { listenForCode, stashCode } from '../../lib/otp-handoff';
+import styles from './OtpSentDialog.module.css';
+
+export default function OtpSentDialog({ email, sentAt }) {
+  const router = useRouter();
+  const dialogRef = useRef(null);
+  const confirmRef = useRef(null);
+  const latestSentAtRef = useRef(sentAt);
+  const [dismissedSentAt, setDismissedSentAt] = useState(0);
+  const isOpen = Boolean(email && sentAt && dismissedSentAt !== sentAt);
+
+  useEffect(() => {
+    latestSentAtRef.current = sentAt;
+  }, [sentAt]);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return undefined;
+
+    if (!isOpen) {
+      if (dialog.open) dialog.close();
+      return undefined;
+    }
+
+    if (!dialog.open) {
+      dialog.showModal();
+      confirmRef.current?.focus(); // the primary action, not the close button
+    }
+
+    // A modal <dialog> makes the page inert but the page can still scroll behind the backdrop.
+    // Lock it, and keep the layout from jumping when the scrollbar disappears.
+    const root = document.documentElement;
+    const previousOverflow = root.style.overflow;
+    const previousPadding = root.style.paddingRight;
+    const scrollbar = window.innerWidth - root.clientWidth;
+    root.style.overflow = 'hidden';
+    if (scrollbar > 0) root.style.paddingRight = `${scrollbar}px`;
+
+    return () => {
+      root.style.overflow = previousOverflow;
+      root.style.paddingRight = previousPadding;
+    };
+  }, [isOpen]);
+
+  // The email button opens a new tab; that tab sends the code here. Move this same tab on to
+  // the code screen (the dialog closes with it) instead of leaving the user in two tabs.
+  useEffect(() => {
+    if (!email || !sentAt) return undefined;
+    return listenForCode(email, (code) => {
+      stashCode(email, code);
+      setDismissedSentAt(sentAt);
+      const params = new URLSearchParams({ email, sentAt: String(latestSentAtRef.current || sentAt) });
+      router.push(`/reset-password?${params.toString()}`);
+      try { window.focus(); } catch {}
+    });
+  }, [email, sentAt, router]);
+
+  const handleResent = useCallback((timestamp) => {
+    latestSentAtRef.current = timestamp;
+  }, []);
+
+  function continueToCodeEntry() {
+    setDismissedSentAt(sentAt);
+    const params = new URLSearchParams({ email, sentAt: String(latestSentAtRef.current || sentAt) });
+    router.push(`/reset-password?${params.toString()}`);
+  }
+
+  if (!email || !sentAt) return null;
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className={styles.dialog}
+      aria-labelledby="otp-sent-title"
+      aria-describedby="otp-sent-description"
+      onClose={() => setDismissedSentAt(sentAt)}
+      onClick={(event) => {
+        if (event.target === dialogRef.current) setDismissedSentAt(sentAt);
+      }}
+    >
+      <section className={styles.card}>
+        <button
+          type="button"
+          className={styles.close}
+          aria-label="Close confirmation"
+          onClick={() => setDismissedSentAt(sentAt)}
+        >
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15" /></svg>
+        </button>
+
+        <div className={styles.mailIcon} aria-hidden="true">
+          <svg viewBox="0 0 48 48"><rect x="6" y="10" width="36" height="28" rx="6" /><path d="m8 14 16 12 16-12" /></svg>
+        </div>
+
+        <p className={styles.eyebrow}>Code requested</p>
+        <h2 id="otp-sent-title" className={styles.title}>Check your email</h2>
+        <div className={styles.notice}>
+          <p className={styles.noticeLabel}>OTP code requested for</p>
+          <p className={styles.email}>{email}</p>
+        </div>
+        <p id="otp-sent-description" className={styles.description}>
+          If an Applyra account exists for this address, a verification code is on its way. Check your inbox and spam folder now. If you do not receive a code, use Resend Code below after the one-minute cooldown.
+        </p>
+
+        <ResendCodeControl
+          email={email}
+          initialSentAt={sentAt}
+          onResent={handleResent}
+          variant="dialog"
+        />
+
+        <button ref={confirmRef} type="button" className={styles.confirm} onClick={continueToCodeEntry}>
+          OK, Received It
+          <span aria-hidden="true">→</span>
+        </button>
+      </section>
+    </dialog>
+  );
+}
+
+
+----- FILE: jobs-frontend/components/auth/PasswordField.js -----
+"use client";
+
+import SecretField from './SecretField';
+
+// Keeps existing imports (LoginForm, RegisterForm, PasswordForm) working unchanged.
+export default function PasswordField(props) {
+  return <SecretField {...props} />;
+}
+
+
+----- FILE: jobs-frontend/components/auth/PasswordForm.js -----
+"use client";
+
+import { useActionState } from 'react';
+import { updatePasswordAction } from '../../app/auth/actions';
+import PasswordField from './PasswordField';
+import SubmitButton from './SubmitButton';
+
+const INITIAL = { errors: {}, error: '', success: '', values: {} };
+
+export default function PasswordForm() {
+  const [state, action] = useActionState(updatePasswordAction, INITIAL);
+
+  return (
+    <form action={action} className="auth-form">
+      {state.error && <p className="alert" role="alert">{state.error}</p>}
+      {state.success && <p className="alert ok" role="status">{state.success}</p>}
+
+      <PasswordField
+        id="current_password"
+        name="current_password"
+        label="Current password"
+        autoComplete="current-password"
+        error={state.errors.current_password}
+      />
+      <PasswordField
+        id="password"
+        name="password"
+        label="New password"
+        autoComplete="new-password"
+        minLength={8}
+        hint="At least 8 characters, with letters and numbers."
+        error={state.errors.password}
+      />
+      <PasswordField
+        id="password_confirmation"
+        name="password_confirmation"
+        label="Confirm new password"
+        autoComplete="new-password"
+        minLength={8}
+        error={state.errors.password_confirmation}
+      />
+
+      <SubmitButton pendingLabel="Updating...">Update password</SubmitButton>
+    </form>
+  );
+}
+
+
+----- FILE: jobs-frontend/components/auth/RegisterForm.js -----
+"use client";
+
+import { useActionState } from 'react';
+import { registerAction } from '../../app/auth/actions';
+import Field from './Field';
+import PasswordField from './PasswordField';
+import SubmitButton from './SubmitButton';
+
+const INITIAL = { errors: {}, error: '', success: '', values: {} };
+
+export default function RegisterForm({ next = '/' }) {
+  const [state, action] = useActionState(registerAction, INITIAL);
+
+  return (
+    <form action={action} className="auth-form">
+      {state.error && <p className="alert" role="alert">{state.error}</p>}
+      <input type="hidden" name="next" value={next} />
+
+      <Field
+        id="name"
+        name="name"
+        label="Full name"
+        autoComplete="name"
+        defaultValue={state.values.name}
+        error={state.errors.name}
+        maxLength={100}
+        autoFocus
+      />
+      <Field
+        id="email"
+        name="email"
+        type="email"
+        label="Email"
+        autoComplete="email"
+        defaultValue={state.values.email}
+        error={state.errors.email}
+        maxLength={255}
+      />
+      <PasswordField
+        id="password"
+        name="password"
+        label="Password"
+        autoComplete="new-password"
+        minLength={8}
+        hint="At least 8 characters, with letters and numbers."
+        error={state.errors.password}
+      />
+      <PasswordField
+        id="password_confirmation"
+        name="password_confirmation"
+        label="Confirm password"
+        autoComplete="new-password"
+        minLength={8}
+        error={state.errors.password_confirmation}
+      />
+      <SubmitButton pendingLabel="Creating account...">Create account</SubmitButton>
+    </form>
+  );
+}
+
+
+----- FILE: jobs-frontend/components/auth/ResendCodeControl.js -----
+"use client";
+
+import { useActionState, useEffect, useState } from 'react';
+import { resendOtpAction } from '../../app/auth/otp-actions';
+import styles from './OtpSentDialog.module.css';
+
+const INITIAL = { errors: {}, error: '', success: '', values: {} };
+const RESEND_WAIT_MS = 60_000;
+
+function formatCountdown(totalSeconds) {
+  const minutes = Math.floor(totalSeconds / 60).toString().padStart(2, '0');
+  const seconds = (totalSeconds % 60).toString().padStart(2, '0');
+  return `${minutes}:${seconds}`;
+}
+
+export default function ResendCodeControl({ email, initialSentAt = 0, onResent, variant = 'page' }) {
+  const [state, action, pending] = useActionState(resendOtpAction, INITIAL);
+  const [now, setNow] = useState(0);
+  const latestSentAt = Number(state.sentAt) || Number(initialSentAt) || 0;
+  const deadline = latestSentAt > 0 ? latestSentAt + RESEND_WAIT_MS : 0;
+  const remaining = deadline
+    ? Math.max(0, Math.ceil((deadline - (now || deadline - RESEND_WAIT_MS)) / 1000))
+    : 0;
+
+  useEffect(() => {
+    if (!state.sentAt) return;
+    onResent?.(Number(state.sentAt));
+  }, [state.sentAt, onResent]);
+
+  useEffect(() => {
+    if (!deadline) {
+      return undefined;
+    }
+
+    let timer;
+    const tick = () => {
+      const timestamp = Date.now();
+      setNow(timestamp);
+      if (timestamp < deadline) {
+        timer = window.setTimeout(tick, Math.min(1000, deadline - timestamp));
+      }
+    };
+    timer = window.setTimeout(tick, 0);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [deadline]);
+
+  const isDialog = variant === 'dialog';
+  const disabled = pending || remaining > 0;
+
+  return (
+    <div className={`${styles.resend} ${isDialog ? styles.resendDialog : ''}`}>
+      <form action={action}>
+        <input type="hidden" name="email" value={email} />
+        <button type="submit" className={styles.resendButton} disabled={disabled}>
+          {pending ? (
+            <><span className={styles.spinner} aria-hidden="true" /> Sending code…</>
+          ) : 'Resend Code'}
+        </button>
+      </form>
+      {remaining > 0 ? (
+        <p className={styles.cooldown} role="status" aria-live="polite">
+          You can request another code in <strong>{formatCountdown(remaining)}</strong>.
+        </p>
+      ) : null}
+      {state.error ? <p className={styles.error} role="alert">{state.error}</p> : null}
+      {state.success === 'resend-requested' ? (
+        <p className={styles.resendSuccess} role="status" aria-live="polite">
+          If an account exists for this email, a new code is on its way.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+
+----- FILE: jobs-frontend/components/auth/ResetOtpForm.js -----
+"use client";
+
+import { useActionState, useEffect, useState } from 'react';
+import { resetWithOtpAction } from '../../app/auth/otp-actions';
+import Field from './Field';
+import PasswordField from './PasswordField';
+import SubmitButton from './SubmitButton';
+import { listenForCode, sendCode, takeStashedCode } from '../../lib/otp-handoff';
+
+const INITIAL = { errors: {}, error: '', success: '', values: {} };
+
+export default function ResetOtpForm({ email, initialCode = '' }) {
+  const [state, action] = useActionState(resetWithOtpAction, INITIAL);
+
+  // The email button opens a NEW tab at /reset-password?email=...#code=123456.
+  // 1) If the tab where the code was requested is still open, hand the code to it and let this
+  //    tab close (the user stays in one tab). 2) Otherwise fill the code here.
+  // Fragment and hand-off never reach a server; the address bar is cleaned right away.
+  const [handedOff, setHandedOff] = useState(false);
+  useEffect(() => {
+    const fill = (c) => {
+      const input = document.getElementById('code');
+      if (input) input.value = c;
+      document.getElementById('password')?.focus();
+    };
+    const m = /(?:^#|&)code=(\d{6})(?:&|$)/.exec(window.location.hash);
+    if (m) window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    const stashed = m ? '' : takeStashedCode(email);
+
+    const stop = listenForCode(email, fill); // this tab is the original and a new tab sent a code
+    if (m) {
+      sendCode(email, m[1]).then((accepted) => {
+        if (accepted) { setHandedOff(true); window.close(); } else fill(m[1]);
+      });
+    } else if (stashed) {
+      fill(stashed);
+    }
+    return stop;
+  }, [email]);
+  const top = state.error || state.errors.email;
+
+  // The code came from the email link: take it out of the address bar (history, screenshots).
+  useEffect(() => {
+    if (!initialCode) return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('code')) {
+      url.searchParams.delete('code');
+      window.history.replaceState(null, '', url.pathname + url.search);
+    }
+  }, [initialCode]);
+
+  if (handedOff) {
+    return (
+      <div className="auth-form" role="status">
+        <p className="alert ok">Your code was sent to the tab you started in. Continue there, and close this one.</p>
+        <button type="button" className="auth-submit" onClick={() => window.close()}>Close this tab</button>
+      </div>
+    );
+  }
+
+  return (
+    <form action={action} className="auth-form">
+      {top && <p className="alert" role="alert">{top}</p>}
+      <input type="hidden" name="email" value={email} />
+
+      <Field
+        id="code"
+        name="code"
+        label="6-digit code"
+        autoComplete="one-time-code"
+        inputMode="numeric"
+        pattern="[0-9]{6}"
+        maxLength={6}
+        defaultValue={state.values.code ?? initialCode}
+        error={state.errors.code}
+        autoFocus={!initialCode}
+      />
+      <PasswordField
+        id="password"
+        name="password"
+        label="New password"
+        autoComplete="new-password"
+        minLength={8}
+        hint="At least 8 characters, with letters and numbers."
+        error={state.errors.password}
+      />
+      <PasswordField
+        id="password_confirmation"
+        name="password_confirmation"
+        label="Confirm new password"
+        autoComplete="new-password"
+        minLength={8}
+        error={state.errors.password_confirmation}
+      />
+      <SubmitButton pendingLabel="Saving...">Reset password</SubmitButton>
+    </form>
+  );
+}
+
+
+----- FILE: jobs-frontend/components/auth/SecretField.js -----
+"use client";
+
+import { useState } from 'react';
+import './secret-field.css';
+
+/**
+ * Masked input with an animated eye toggle (no "Show"/"Hide" text).
+ * Use for passwords and for the National ID number.
+ *
+ *   <SecretField id="national_id" name="national_id" label="الرقم القومي"
+ *                inputMode="numeric" digitsOnly maxLength={14} />
+ */
+export default function SecretField({
+  id,
+  name,
+  label,
+  autoComplete,
+  error,
+  hint,
+  minLength,
+  maxLength,
+  inputMode,
+  pattern,
+  digitsOnly = false,
+  required = true,
+  defaultValue,
+  showLabel = 'Show',
+  hideLabel = 'Hide',
+}) {
+  const [shown, setShown] = useState(false);
+  const describedBy = error ? `${id}-err` : hint ? `${id}-hint` : undefined;
+
+  return (
+    <div className="fld">
+      <label htmlFor={id}>{label}</label>
+      <div className="pw">
+        <input
+          id={id}
+          name={name}
+          type={shown ? 'text' : 'password'}
+          autoComplete={autoComplete}
+          required={required}
+          minLength={minLength}
+          maxLength={maxLength}
+          inputMode={inputMode}
+          pattern={pattern}
+          defaultValue={defaultValue}
+          onInput={
+            digitsOnly
+              ? (e) => {
+                  e.currentTarget.value = e.currentTarget.value.replace(/\D/g, '');
+                }
+              : undefined
+          }
+          aria-invalid={error ? 'true' : undefined}
+          aria-describedby={describedBy}
+        />
+        <button
+          type="button"
+          className={`eye${shown ? ' is-open' : ''}`}
+          onClick={() => setShown((v) => !v)}
+          aria-pressed={shown}
+          aria-label={shown ? hideLabel : showLabel}
+          title={shown ? hideLabel : showLabel}
+        >
+          <svg className="eye-ico" viewBox="0 0 24 24" aria-hidden="true">
+            <path className="eye-lid" d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" />
+            <circle className="eye-pupil" cx="12" cy="12" r="3" />
+            <path className="eye-slash" d="M4 4l16 16" pathLength="1" />
+          </svg>
+        </button>
+      </div>
+      {error ? (
+        <p className="err" id={`${id}-err`}>{error}</p>
+      ) : hint ? (
+        <p className="hint" id={`${id}-hint`}>{hint}</p>
+      ) : null}
+    </div>
+  );
+}
+
+
+----- FILE: jobs-frontend/components/auth/SubmitButton.js -----
+"use client";
+
+import { useFormStatus } from 'react-dom';
+
+export default function SubmitButton({ children, pendingLabel }) {
+  const { pending } = useFormStatus();
+
+  return (
+    <button type="submit" className="auth-submit" disabled={pending}>
+      {pending ? pendingLabel : children}
+    </button>
+  );
+}
+
+
+----- FILE: jobs-frontend/app/auth/actions.js -----
+"use server";
+
+import { cookies } from 'next/headers';
+import { redirect } from 'next/navigation';
+import { api, getToken, setSession, SESSION_COOKIE } from '../../lib/auth';
+
+const text = (form, key) => String(form.get(key) ?? '').trim();
+const raw = (form, key) => String(form.get(key) ?? '');
+
+function safeNext(value) {
+  const v = String(value ?? '');
+  return v.startsWith('/') && !v.startsWith('//') && !v.includes('\\') ? v : '/';
+}
+
+function fail(res, values) {
+  if (res.status === 0) {
+    return { errors: {}, error: 'We could not reach the server. Please try again in a moment.', success: '', values };
+  }
+
+  const errors = {};
+  for (const [field, messages] of Object.entries(res.data?.errors ?? {})) {
+    errors[field] = Array.isArray(messages) ? messages[0] : String(messages);
+  }
+
+  let error = '';
+  if (!Object.keys(errors).length) {
+    error =
+      res.status === 429
+        ? 'Too many attempts. Please wait a minute and try again.'
+        : 'Something went wrong. Please try again.';
+  }
+  return { errors, error, success: '', values };
+}
+
+export async function registerAction(_prev, formData) {
+  const values = { name: text(formData, 'name'), email: text(formData, 'email') };
+
+  const res = await api('/auth/register', {
+    method: 'POST',
+    body: {
+      ...values,
+      password: raw(formData, 'password'),
+      password_confirmation: raw(formData, 'password_confirmation'),
+    },
+  });
+
+  if (!res.ok) return fail(res, values);
+
+  // The user must log in after registering: no session is created here.
+  redirect(`/login?registered=1&next=${encodeURIComponent(safeNext(formData.get('next')))}`);
+}
+
+export async function loginAction(_prev, formData) {
+  const values = { email: text(formData, 'email') };
+  const next = safeNext(formData.get('next'));
+
+  const res = await api('/auth/login', {
+    method: 'POST',
+    body: { ...values, password: raw(formData, 'password') },
+  });
+
+  if (!res.ok) return fail(res, values);
+
+  await setSession(res.data.token);
+  redirect(next);
+}
+
+export async function logoutAction() {
+  const token = await getToken();
+  if (token) await api('/auth/logout', { method: 'POST', token });
+
+  const jar = await cookies();
+  jar.delete(SESSION_COOKIE);
+  redirect('/');
+}
+
+export async function updatePasswordAction(_prev, formData) {
+  const token = await getToken();
+  if (!token) redirect('/login?next=%2Faccount%2Fpassword');
+
+  const res = await api('/auth/password', {
+    method: 'PUT',
+    token,
+    body: {
+      current_password: raw(formData, 'current_password'),
+      password: raw(formData, 'password'),
+      password_confirmation: raw(formData, 'password_confirmation'),
+    },
+  });
+
+  if (res.status === 401) redirect('/login?next=%2Faccount%2Fpassword');
+  if (!res.ok) return fail(res, {});
+
+  return {
+    errors: {},
+    error: '',
+    success: 'Your password was updated. Other devices were signed out.',
+    values: {},
+  };
+}
+
+
+----- FILE: jobs-frontend/app/auth/profile-actions.js -----
+"use server";
+
+import { api, getToken } from '../../lib/auth';
+
+function failure(res) {
+  if (res.status === 0) return 'تعذر الاتصال بالخادم. حاول مرة أخرى.';
+  if (res.status === 401) return 'انتهت الجلسة. سجّل الدخول مرة أخرى.';
+  if (res.status === 429) return 'محاولات كثيرة. انتظر قليلاً ثم أعد المحاولة.';
+  return 'تعذر الحفظ. تحقق من البيانات وحاول مرة أخرى.';
+}
+
+export async function saveProfileAction(data, isPublic) {
+  const token = await getToken();
+  if (!token) return { ok: false, error: failure({ status: 401 }) };
+
+  const res = await api('/profile', { method: 'PUT', token, body: { data, is_public: !!isPublic } });
+  if (!res.ok) return { ok: false, error: failure(res) };
+
+  const { avatar, ...profile } = res.data.profile; // avatar is large and unchanged here
+  return { ok: true, profile };
+}
+
+export async function saveAvatarAction(avatar) {
+  const token = await getToken();
+  if (!token) return { ok: false, error: failure({ status: 401 }) };
+
+  const res = await api('/profile/avatar', { method: 'PUT', token, body: { avatar: avatar || null } });
+  if (!res.ok) return { ok: false, error: failure(res) };
+
+  return { ok: true, avatar: res.data.avatar ?? null };
+}
+
+
+----- FILE: jobs-frontend/app/profile/page.js -----
+import { redirect } from 'next/navigation';
+import { Cairo } from 'next/font/google';
+import { api, getToken, getUser } from '../../lib/auth';
+import ProfileView from '../../components/profile/ProfileView';
+
+const cairo = Cairo({ subsets: ['arabic', 'latin'], variable: '--font-ar', display: 'swap' });
+
+export const metadata = {
+  title: 'ملفي الشخصي',
+  robots: { index: false, follow: false },
+  alternates: { canonical: '/profile' },
+};
+
+export default async function ProfilePage() {
+  const user = await getUser();
+  if (!user) redirect('/login?next=%2Fprofile');
+
+  const token = await getToken();
+  const res = await api('/profile', { token });
+
+  if (res.status === 401) redirect('/login?next=%2Fprofile');
+
+  return (
+    <main id="main" className={`pf-page ${cairo.variable}`} dir="rtl" lang="ar">
+      {res.ok ? (
+        <ProfileView initial={res.data.profile} editable />
+      ) : (
+        <div className="pf-card pf-error-card" role="alert">
+          تعذر تحميل ملفك الشخصي الآن. تأكد أن الخادم يعمل ثم أعد تحميل الصفحة.
+        </div>
+      )}
+    </main>
+  );
+}
+
+
+----- FILE: jobs-frontend/app/p/[slug]/page.js -----
+import { cache } from 'react';
+import { notFound } from 'next/navigation';
+import { Cairo } from 'next/font/google';
+import { api } from '../../../lib/auth';
+import { linkHref } from '../../../lib/profile';
+import ProfileView from '../../../components/profile/ProfileView';
+
+const cairo = Cairo({ subsets: ['arabic', 'latin'], variable: '--font-ar', display: 'swap' });
+
+const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000';
+
+const load = cache((slug) => api(`/profile/public/${encodeURIComponent(slug)}`));
+
+export async function generateMetadata({ params }) {
+  const { slug } = await params;
+  const res = await load(slug);
+  if (!res.ok) return { title: 'الملف الشخصي غير متاح', robots: { index: false, follow: false } };
+
+  const d = res.data.profile.data || {};
+  const title = [d.name, d.headline].filter(Boolean).join(' | ');
+  const description = (d.summary || '').slice(0, 160) || `الملف الشخصي لـ ${d.name}`;
+
+  return {
+    title,
+    description,
+    robots: { index: false, follow: false },
+    alternates: { canonical: `/p/${slug}` },
+    openGraph: { type: 'profile', title, description, url: `/p/${slug}` },
+    twitter: { card: 'summary', title, description },
+  };
+}
+
+export default async function PublicProfilePage({ params }) {
+  const { slug } = await params;
+  const res = await load(slug);
+  if (!res.ok) notFound();
+
+  const profile = res.data.profile;
+  const d = profile.data || {};
+
+  const person = {
+    '@context': 'https://schema.org',
+    '@type': 'Person',
+    name: d.name,
+    jobTitle: d.headline || undefined,
+    address: d.location || undefined,
+    url: `${SITE_URL}/p/${slug}`,
+    sameAs: (d.links || [])
+      .map((l) => linkHref(l.type, l.value))
+      .filter((h) => h && h.startsWith('http')),
+  };
+
+  return (
+    <main id="main" className={`pf-page ${cairo.variable}`} dir="rtl" lang="ar">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(person).replace(/</g, '\\u003c') }}
+      />
+      <ProfileView initial={profile} editable={false} />
+    </main>
+  );
+}
+
+
+----- FILE: jobs-frontend/lib/profile.js -----
+// Shared helpers + section schemas for the job-seeker profile (safe on server and client).
+
+export const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+
+const nfPlain = new Intl.NumberFormat('ar-EG', { useGrouping: false });
+const nfGroup = new Intl.NumberFormat('ar-EG');
+export const ar = (n) => (n === null || n === undefined || n === '' ? '' : nfPlain.format(Number(n)));
+export const arGroup = (n) => nfGroup.format(Number(n));
+
+export const LIST_KEYS = ['experience', 'education', 'courses', 'certificates', 'projects'];
+
+export const EMPTY = {
+  name: '', headline: '', location: '', summary: '',
+  personal: {}, links: [],
+  experience: [], education: [], courses: [], certificates: [], projects: [],
+  interests: [], skills: [],
+};
+
+export function normalize(data) {
+  const d = data || {};
+  const out = { ...EMPTY, ...d, personal: { ...(d.personal || {}) } };
+  for (const k of [...LIST_KEYS, 'links', 'skills', 'interests']) out[k] = Array.isArray(out[k]) ? out[k] : [];
+  return out;
+}
+
+/** Trim strings, turn '' into null, recursively. */
+export function clean(v) {
+  if (typeof v === 'string') { const t = v.trim(); return t === '' ? null : t; }
+  if (Array.isArray(v)) return v.map(clean);
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, clean(x)]));
+  return v;
+}
+
+export function calcAge(iso) {
+  if (!iso) return null;
+  const b = new Date(iso);
+  if (isNaN(b)) return null;
+  const n = new Date();
+  let a = n.getFullYear() - b.getFullYear();
+  const m = n.getMonth() - b.getMonth();
+  if (m < 0 || (m === 0 && n.getDate() < b.getDate())) a--;
+  return a >= 0 && a < 120 ? a : null;
+}
+
+export function fmtMonth(ym) {
+  if (!ym) return '';
+  const [y, m] = String(ym).split('-').map(Number);
+  if (!y || !m) return '';
+  return new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString('ar-EG', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+}
+
+const range = (from, to, current) => {
+  const f = fmtMonth(from);
+  const t = current ? 'حتى الآن' : fmtMonth(to);
+  return [f, t].filter(Boolean).join(' - ');
+};
+
+/** Add https:// when missing; returns '' for empty. */
+export function normalizeUrl(v) {
+  const s = String(v || '').trim();
+  if (!s) return '';
+  return /^https?:\/\//i.test(s) ? s : 'https://' + s.replace(/^\/+/, '');
+}
+
+/** Only http(s), mailto and tel links are ever rendered. */
+export function linkHref(type, value) {
+  const v = String(value || '').trim();
+  if (!v) return null;
+  if (type === 'email') return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v) ? `mailto:${v}` : null;
+  if (type === 'phone') {
+    const d = v.replace(/[^\d+]/g, '');
+    return d.length >= 6 ? `tel:${d}` : null;
+  }
+  if (!/^https?:\/\//i.test(v) && /^[a-z][a-z0-9+.-]*:/i.test(v) && !/^[a-z0-9.-]+:\d+/i.test(v)) return null;
+  try {
+    const url = new URL(normalizeUrl(v));
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+export const LINK_TYPES = [
+  { id: 'linkedin', label: 'LinkedIn', icon: 'link', placeholder: 'linkedin.com/in/username' },
+  { id: 'github', label: 'GitHub', icon: 'link', placeholder: 'github.com/username' },
+  { id: 'website', label: 'موقع شخصي', icon: 'globe', placeholder: 'example.com' },
+  { id: 'twitter', label: 'X (Twitter)', icon: 'link', placeholder: 'x.com/username' },
+  { id: 'facebook', label: 'Facebook', icon: 'link', placeholder: 'facebook.com/username' },
+  { id: 'behance', label: 'Behance', icon: 'link', placeholder: 'behance.net/username' },
+  { id: 'email', label: 'البريد الإلكتروني', icon: 'mail', placeholder: 'name@example.com' },
+  { id: 'phone', label: 'رقم الهاتف', icon: 'phone', placeholder: '+20 10 0000 0000' },
+];
+
+export const GENDERS = { male: 'ذكر', female: 'أنثى' };
+export const MARITAL = { single: 'أعزب', married: 'متزوج', divorced: 'مطلق', widowed: 'أرمل' };
+export const CURRENCIES = { EGP: 'جنيه مصري', USD: 'دولار', SAR: 'ريال سعودي', AED: 'درهم إماراتي', EUR: 'يورو' };
+
+const DEGREES = ['ثانوية عامة', 'دبلوم', 'بكالوريوس / ليسانس', 'ماجستير', 'دكتوراه'].map((v) => ({ value: v, label: v }));
+
+/** Field types: text | area | month | year | select | check | url */
+export const SECTIONS = {
+  experience: {
+    title: 'الخبرة', singular: 'خبرة', icon: 'building',
+    empty: 'أضف خبراتك العملية لتزيد فرصتك أمام أصحاب العمل.',
+    fields: [
+      { k: 'title', l: 'المسمى الوظيفي', req: true, max: 120 },
+      { k: 'company', l: 'الشركة', req: true, max: 120 },
+      { k: 'location', l: 'المكان', max: 120 },
+      { k: 'from', l: 'من', t: 'month', half: true },
+      { k: 'to', l: 'إلى', t: 'month', half: true, hideIf: 'current' },
+      { k: 'current', l: 'ما زلت أعمل هنا', t: 'check' },
+      { k: 'description', l: 'الوصف', t: 'area', max: 2000 },
+    ],
+    view: (i) => ({
+      title: i.title,
+      sub: [i.company, i.location].filter(Boolean).join('، '),
+      meta: range(i.from, i.to, i.current),
+      desc: i.description,
+    }),
+  },
+  education: {
+    title: 'التعليم', singular: 'مؤهل', icon: 'cap',
+    empty: 'أضف مؤهلاتك الدراسية.',
+    fields: [
+      { k: 'degree', l: 'الدرجة العلمية', t: 'select', options: DEGREES },
+      { k: 'school', l: 'الجامعة / المعهد', req: true, max: 160 },
+      { k: 'field', l: 'الكلية / التخصص', max: 160 },
+      { k: 'from', l: 'سنة البداية', t: 'year', half: true },
+      { k: 'to', l: 'سنة التخرج', t: 'year', half: true },
+      { k: 'grade', l: 'التقدير', max: 60 },
+    ],
+    view: (i) => ({
+      title: i.school,
+      sub: [i.degree, i.field].filter(Boolean).join(' - '),
+      meta: [i.from, i.to].filter(Boolean).map(ar).join(' - '),
+      extra: i.grade ? `التقدير: ${i.grade}` : '',
+    }),
+  },
+  courses: {
+    title: 'الدورات التعليمية', singular: 'دورة', icon: 'book',
+    empty: 'لم تُضف أي دورات بعد. أضف الدورات التي أتممتها.',
+    fields: [
+      { k: 'title', l: 'اسم الدورة', req: true, max: 160 },
+      { k: 'provider', l: 'الجهة المقدمة', max: 160 },
+      { k: 'date', l: 'تاريخ الإتمام', t: 'month' },
+    ],
+    view: (i) => ({ title: i.title, sub: i.provider, meta: fmtMonth(i.date) }),
+  },
+  certificates: {
+    title: 'الشهادات', singular: 'شهادة', icon: 'award',
+    empty: 'لم تُضف أي شهادات بعد. أضف شهاداتك واعتماداتك المهنية.',
+    fields: [
+      { k: 'title', l: 'اسم الشهادة', req: true, max: 160 },
+      { k: 'issuer', l: 'الجهة المانحة', max: 160 },
+      { k: 'date', l: 'تاريخ الإصدار', t: 'month' },
+      { k: 'url', l: 'رابط الشهادة', t: 'url', max: 300 },
+    ],
+    view: (i) => ({ title: i.title, sub: i.issuer, meta: fmtMonth(i.date), url: i.url }),
+  },
+  projects: {
+    title: 'المشاريع', singular: 'مشروع', icon: 'folder',
+    empty: 'لم تُضف أي مشاريع بعد. اعرض أعمالك ومشاريعك.',
+    fields: [
+      { k: 'title', l: 'اسم المشروع', req: true, max: 160 },
+      { k: 'date', l: 'التاريخ', t: 'month', half: true },
+      { k: 'url', l: 'رابط المشروع', t: 'url', max: 300, half: true },
+      { k: 'description', l: 'الوصف', t: 'area', max: 2000 },
+    ],
+    view: (i) => ({ title: i.title, meta: fmtMonth(i.date), desc: i.description, url: i.url }),
+  },
+};
+
+export function blank(section) {
+  return { id: uid(), ...(section === 'experience' ? { current: false } : {}) };
+}
+
+
+----- FILE: jobs-frontend/components/UserMenu.js -----
+import Link from 'next/link';
+import { getUser } from '../lib/auth';
+import { logoutAction } from '../app/auth/actions';
+
+export default async function UserMenu() {
+  const user = await getUser();
+
+  if (!user) {
+    return (
+      <div className="header-right">
+        <Link href="/login" className="btn-ghost" prefetch={false}>Log in</Link>
+        <Link href="/register" className="btn-solid" prefetch={false}>Sign up</Link>
+      </div>
+    );
+  }
+
+  const initial = (user.name || user.email || '?').trim().charAt(0).toUpperCase();
+
+  return (
+    <details className="usermenu">
+      <summary aria-label="Account menu">
+        <span className="avatar" aria-hidden="true">{initial}</span>
+        <span className="uname">{user.name}</span>
+      </summary>
+      <div className="usermenu-panel">
+        <p className="who">{user.email}</p>
+        <Link href="/profile" prefetch={false}>My profile</Link>
+        <Link href="/account/password" prefetch={false}>Change password</Link>
+        <form action={logoutAction}>
+          <button type="submit">Log out</button>
+        </form>
+      </div>
+    </details>
+  );
+}
+
+
+----- FILE: jobs-frontend/components/profile/Avatar.js -----
+import { initials } from '../../lib/profile-format';
+
+/** Photo if the user has one, otherwise their initials. Plain <img>: the file is private and proxied. */
+export default function Avatar({ profile, size = 96 }) {
+  const style = { width: size, height: size, fontSize: Math.round(size / 2.6) };
+  if (profile.has_photo) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        className="pf-avatar"
+        style={style}
+        src={`/profile-api/profile/photo?v=${profile.photo_version}`}
+        alt={`${profile.name}'s photo`}
+        width={size}
+        height={size}
+      />
+    );
+  }
+  return <span className="pf-avatar pf-avatar--initials" style={style} aria-hidden="true">{initials(profile.name)}</span>;
+}
+
+
+----- FILE: jobs-frontend/components/profile/Editors.js -----
+"use client";
+
+import { useState } from 'react';
+import Modal from './Modal';
+import Icon from './Icon';
+import { SECTIONS, LINK_TYPES, GENDERS, MARITAL, CURRENCIES, clean, linkHref, normalizeUrl } from '../../lib/profile';
+
+/* ---------- helpers ---------- */
+
+function useSubmit(onSave, onClose) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  async function run(payload) {
+    setErr('');
+    setBusy(true);
+    try {
+      const r = await onSave(payload);
+      if (r && r.ok === false) setErr(r.error || 'تعذر الحفظ.');
+      else onClose();
+    } catch {
+      setErr('تعذر الحفظ. حاول مرة أخرى.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return { busy, err, setErr, run };
+}
+
+function Field({ label, children, span2 = true }) {
+  return (
+    <label className={`pf-field${span2 ? '' : ' is-half'}`}>
+      <span>{label}</span>
+      {children}
+    </label>
+  );
+}
+
+function Footer({ busy, onClose, onDelete, deleteLabel = 'حذف' }) {
+  const [confirm, setConfirm] = useState(false);
+  return (
+    <>
+      <button type="submit" className="pf-btn pf-btn-primary" disabled={busy}>{busy ? 'جاري الحفظ...' : 'حفظ'}</button>
+      <button type="button" className="pf-btn" onClick={onClose} disabled={busy}>إلغاء</button>
+      {onDelete && (
+        <button
+          type="button"
+          className="pf-btn pf-btn-danger pf-push"
+          disabled={busy}
+          onClick={() => (confirm ? onDelete() : setConfirm(true))}
+          onBlur={() => setConfirm(false)}
+        >
+          <Icon name="trash" size={16} />
+          {confirm ? 'تأكيد الحذف' : deleteLabel}
+        </button>
+      )}
+    </>
+  );
+}
+
+const ErrorLine = ({ err }) => (err ? <p className="pf-form-error" role="alert">{err}</p> : null);
+
+/* ---------- repeatable items (experience, education, ...) ---------- */
+
+export function ItemEditor({ section, item, isNew, onSave, onDelete, onClose }) {
+  const cfg = SECTIONS[section];
+  const [v, setV] = useState({ ...item });
+  const { busy, err, setErr, run } = useSubmit(onSave, onClose);
+  const del = useSubmit(onDelete || (async () => ({ ok: true })), onClose);
+  const set = (k, val) => setV((p) => ({ ...p, [k]: val }));
+
+  function submit(e) {
+    e.preventDefault();
+    const missing = cfg.fields.find((f) => f.req && !String(v[f.k] ?? '').trim());
+    if (missing) return setErr(`حقل «${missing.l}» مطلوب.`);
+    if (v.from && v.to && !v.current && String(v.to) < String(v.from)) return setErr('تاريخ النهاية يجب أن يكون بعد تاريخ البداية.');
+
+    const next = { ...v };
+    for (const f of cfg.fields) if (f.t === 'url' && next[f.k]) next[f.k] = normalizeUrl(next[f.k]);
+    if (next.current) next.to = null;
+    run(clean(next));
+  }
+
+  const title = `${isNew ? 'إضافة' : 'تعديل'} ${cfg.singular}`;
+  const shownErr = err || del.err;
+
+  return (
+    <Modal
+      title={title}
+      onClose={onClose}
+      onSubmit={submit}
+      busy={busy || del.busy}
+      footer={<Footer busy={busy || del.busy} onClose={onClose} onDelete={isNew ? null : () => del.run()} />}
+    >
+      <div className="pf-grid">
+        {cfg.fields.map((f) => {
+          if (f.hideIf && v[f.hideIf]) return null;
+          const val = v[f.k] ?? '';
+          if (f.t === 'check') {
+            return (
+              <label key={f.k} className="pf-check">
+                <input type="checkbox" checked={!!v[f.k]} onChange={(e) => set(f.k, e.target.checked)} />
+                <span>{f.l}</span>
+              </label>
+            );
+          }
+          let control;
+          if (f.t === 'area') {
+            control = <textarea rows={5} maxLength={f.max} value={val} onChange={(e) => set(f.k, e.target.value)} />;
+          } else if (f.t === 'select') {
+            control = (
+              <select value={val} onChange={(e) => set(f.k, e.target.value)}>
+                <option value="">اختر</option>
+                {f.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </select>
+            );
+          } else if (f.t === 'month') {
+            control = <input type="month" value={val} max="2100-12" onChange={(e) => set(f.k, e.target.value)} />;
+          } else if (f.t === 'year') {
+            control = <input type="number" inputMode="numeric" min="1950" max="2100" value={val} onChange={(e) => set(f.k, e.target.value.slice(0, 4))} />;
+          } else if (f.t === 'url') {
+            control = <input type="text" dir="ltr" inputMode="url" placeholder="https://" maxLength={f.max} value={val} onChange={(e) => set(f.k, e.target.value)} />;
+          } else {
+            control = <input type="text" maxLength={f.max} value={val} onChange={(e) => set(f.k, e.target.value)} />;
+          }
+          return <Field key={f.k} label={f.l + (f.req ? ' *' : '')} span2={!f.half}>{control}</Field>;
+        })}
+      </div>
+      <ErrorLine err={shownErr} />
+    </Modal>
+  );
+}
+
+/* ---------- header (name, title, location) ---------- */
+
+export function HeaderEditor({ data, onSave, onClose }) {
+  const [v, setV] = useState({ name: data.name || '', headline: data.headline || '', location: data.location || '' });
+  const { busy, err, setErr, run } = useSubmit(onSave, onClose);
+
+  function submit(e) {
+    e.preventDefault();
+    if (v.name.trim().length < 2) return setErr('الاسم مطلوب (حرفان على الأقل).');
+    run(clean(v));
+  }
+
+  return (
+    <Modal title="تعديل البيانات الأساسية" onClose={onClose} onSubmit={submit} busy={busy} footer={<Footer busy={busy} onClose={onClose} />}>
+      <div className="pf-grid">
+        <Field label="الاسم الكامل *"><input maxLength={100} value={v.name} onChange={(e) => setV({ ...v, name: e.target.value })} /></Field>
+        <Field label="المسمى الوظيفي"><input maxLength={120} value={v.headline} onChange={(e) => setV({ ...v, headline: e.target.value })} placeholder="مثال: مهندس ذكاء اصطناعي" /></Field>
+        <Field label="الموقع"><input maxLength={120} value={v.location} onChange={(e) => setV({ ...v, location: e.target.value })} placeholder="مصر، القاهرة" /></Field>
+      </div>
+      <ErrorLine err={err} />
+    </Modal>
+  );
+}
+
+/* ---------- personal info + summary ---------- */
+
+export function PersonalEditor({ personal, summary, onSave, onClose }) {
+  const [v, setV] = useState({
+    birth_date: personal.birth_date || '',
+    nationality: personal.nationality || '',
+    gender: personal.gender || '',
+    marital_status: personal.marital_status || '',
+    expected_salary: personal.expected_salary ?? '',
+    salary_currency: personal.salary_currency || 'EGP',
+  });
+  const [sum, setSum] = useState(summary || '');
+  const { busy, err, setErr, run } = useSubmit(onSave, onClose);
+  const set = (k, val) => setV((p) => ({ ...p, [k]: val }));
+  const today = new Date().toISOString().slice(0, 10);
+
+  function submit(e) {
+    e.preventDefault();
+    if (v.birth_date && v.birth_date >= today) return setErr('تاريخ الميلاد غير صحيح.');
+    const salary = String(v.expected_salary).trim();
+    if (salary && !/^\d{1,9}$/.test(salary)) return setErr('الراتب المتوقع يجب أن يكون رقماً صحيحاً.');
+    run({
+      personal: clean({ ...v, expected_salary: salary ? Number(salary) : null, salary_currency: salary ? v.salary_currency : null }),
+      summary: clean(sum),
+    });
+  }
+
+  return (
+    <Modal title="تعديل المعلومات الشخصية" onClose={onClose} onSubmit={submit} busy={busy} footer={<Footer busy={busy} onClose={onClose} />}>
+      <div className="pf-grid">
+        <Field label="تاريخ الميلاد" span2={false}><input type="date" max={today} value={v.birth_date} onChange={(e) => set('birth_date', e.target.value)} /></Field>
+        <Field label="الجنسية" span2={false}><input maxLength={60} value={v.nationality} onChange={(e) => set('nationality', e.target.value)} /></Field>
+        <Field label="النوع" span2={false}>
+          <select value={v.gender} onChange={(e) => set('gender', e.target.value)}>
+            <option value="">اختر</option>
+            {Object.entries(GENDERS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </select>
+        </Field>
+        <Field label="الحالة الاجتماعية" span2={false}>
+          <select value={v.marital_status} onChange={(e) => set('marital_status', e.target.value)}>
+            <option value="">اختر</option>
+            {Object.entries(MARITAL).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </select>
+        </Field>
+        <Field label="الراتب المتوقع (شهرياً)" span2={false}>
+          <input inputMode="numeric" dir="ltr" value={v.expected_salary} onChange={(e) => set('expected_salary', e.target.value.replace(/\D/g, '').slice(0, 9))} />
+        </Field>
+        <Field label="العملة" span2={false}>
+          <select value={v.salary_currency} onChange={(e) => set('salary_currency', e.target.value)}>
+            {Object.entries(CURRENCIES).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </select>
+        </Field>
+        <Field label="الملخص المهني">
+          <textarea rows={6} maxLength={3000} value={sum} onChange={(e) => setSum(e.target.value)} placeholder="اكتب نبذة قصيرة عن خبرتك وما تبحث عنه." />
+        </Field>
+      </div>
+      <p className="pf-form-note">الراتب المتوقع وتاريخ الميلاد لا يظهران في الرابط العام، ويظهر العمر فقط.</p>
+      <ErrorLine err={err} />
+    </Modal>
+  );
+}
+
+/* ---------- contact links ---------- */
+
+export function LinksEditor({ links, onSave, onClose }) {
+  const [rows, setRows] = useState(links.length ? links.map((l) => ({ ...l })) : [{ type: 'linkedin', value: '' }]);
+  const { busy, err, setErr, run } = useSubmit(onSave, onClose);
+  const setRow = (i, patch) => setRows((r) => r.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+
+  function submit(e) {
+    e.preventDefault();
+    const filled = rows.map((r) => ({ type: r.type, value: r.value.trim() })).filter((r) => r.value);
+    const bad = filled.find((r) => !linkHref(r.type, r.value));
+    if (bad) return setErr(`الرابط غير صالح: ${bad.value}`);
+    run(filled);
+  }
+
+  return (
+    <Modal title="روابط التواصل" onClose={onClose} onSubmit={submit} busy={busy} footer={<Footer busy={busy} onClose={onClose} />}>
+      <div className="pf-links-edit">
+        {rows.map((r, i) => {
+          const t = LINK_TYPES.find((x) => x.id === r.type);
+          return (
+            <div className="pf-link-row" key={i}>
+              <select value={r.type} onChange={(e) => setRow(i, { type: e.target.value })} aria-label="نوع الرابط">
+                {LINK_TYPES.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
+              </select>
+              <input
+                dir="ltr"
+                maxLength={200}
+                value={r.value}
+                placeholder={t?.placeholder}
+                onChange={(e) => setRow(i, { value: e.target.value })}
+                aria-label="الرابط"
+              />
+              <button type="button" className="pf-icon-btn" onClick={() => setRows((x) => x.filter((_, j) => j !== i))} aria-label="حذف الرابط">
+                <Icon name="trash" size={16} />
+              </button>
+            </div>
+          );
+        })}
+        {rows.length < 8 && (
+          <button type="button" className="pf-btn pf-btn-ghost" onClick={() => setRows((x) => [...x, { type: 'website', value: '' }])}>
+            <Icon name="plus" size={16} /> إضافة رابط
+          </button>
+        )}
+      </div>
+      <p className="pf-form-note">تظهر هذه الروابط لكل من يفتح رابط ملفك العام.</p>
+      <ErrorLine err={err} />
+    </Modal>
+  );
+}
+
+/* ---------- tags (skills, interests) ---------- */
+
+export function TagsEditor({ title, items, max, placeholder, suggestions = [], onSave, onClose }) {
+  const [list, setList] = useState(items);
+  const [draft, setDraft] = useState('');
+  const { busy, err, setErr, run } = useSubmit(onSave, onClose);
+
+  function add(raw) {
+    const t = raw.trim().replace(/\s+/g, ' ').slice(0, 40);
+    if (!t) return;
+    if (list.some((x) => x.toLowerCase() === t.toLowerCase())) { setDraft(''); return; }
+    if (list.length >= max) return setErr(`الحد الأقصى ${max} عنصراً.`);
+    setErr('');
+    setList((l) => [...l, t]);
+    setDraft('');
+  }
+
+  function onKey(e) {
+    if (e.key === 'Enter' || e.key === ',' || e.key === '،') { e.preventDefault(); add(draft); }
+    else if (e.key === 'Backspace' && !draft && list.length) setList((l) => l.slice(0, -1));
+  }
+
+  function submit(e) {
+    e.preventDefault();
+    run(draft.trim() ? [...list, draft.trim().slice(0, 40)].slice(0, max) : list);
+  }
+
+  const free = suggestions.filter((s) => !list.some((x) => x.toLowerCase() === s.toLowerCase())).slice(0, 8);
+
+  return (
+    <Modal title={title} onClose={onClose} onSubmit={submit} busy={busy} footer={<Footer busy={busy} onClose={onClose} />}>
+      <div className="pf-tags-edit">
+        <div className="pf-chips">
+          {list.map((t) => (
+            <span className="pf-chip is-edit" key={t}>
+              {t}
+              <button type="button" onClick={() => setList((l) => l.filter((x) => x !== t))} aria-label={`حذف ${t}`}><Icon name="x" size={12} /></button>
+            </span>
+          ))}
+        </div>
+        <div className="pf-tag-input">
+          <input value={draft} maxLength={40} onChange={(e) => setDraft(e.target.value)} onKeyDown={onKey} placeholder={placeholder} aria-label={title} />
+          <button type="button" className="pf-btn" onClick={() => add(draft)}>إضافة</button>
+        </div>
+        {free.length > 0 && (
+          <div className="pf-suggest">
+            <span>اقتراحات:</span>
+            {free.map((s) => <button type="button" key={s} onClick={() => add(s)}>+ {s}</button>)}
+          </div>
+        )}
+        <p className="pf-form-note">{list.length} / {max}</p>
+      </div>
+      <ErrorLine err={err} />
+    </Modal>
+  );
+}
+
+
+----- FILE: jobs-frontend/components/profile/Icon.js -----
+const ICONS = {
+  pencil: (<><path d="M4 20h4L19.5 8.5a2.1 2.1 0 0 0-3-3L5 17v3z" /><path d="M14.5 7.5l3 3" /></>),
+  plus: <path d="M12 5v14M5 12h14" />,
+  share: (<><circle cx="18" cy="5" r="2.6" /><circle cx="6" cy="12" r="2.6" /><circle cx="18" cy="19" r="2.6" /><path d="M8.3 10.7l7.4-4.2M8.3 13.3l7.4 4.2" /></>),
+  trash: (<><path d="M4 7h16M10 11v6M14 11v6" /><path d="M6 7l1 13h10l1-13M9 7V4h6v3" /></>),
+  building: (<><path d="M5 21V4h9v17M14 9h5v12M3 21h18" /><path d="M8.5 8h2M8.5 12h2M8.5 16h2" /></>),
+  cap: (<><path d="M2 9l10-5 10 5-10 5-10-5z" /><path d="M6 11.5V16c0 1.5 2.7 3 6 3s6-1.5 6-3v-4.5" /></>),
+  book: <path d="M4 5.5C4 4.7 4.7 4 5.5 4H11v16H5.5C4.7 20 4 19.3 4 18.5v-13zM20 5.5c0-.8-.7-1.5-1.5-1.5H13v16h5.5c.8 0 1.5-.7 1.5-1.5v-13z" />,
+  award: (<><circle cx="12" cy="9" r="5.5" /><path d="M8.5 13.5L7 21l5-2.5 5 2.5-1.5-7.5" /></>),
+  folder: <path d="M3 6.5C3 5.7 3.7 5 4.5 5H10l2 2.5h7.5c.8 0 1.5.7 1.5 1.5v9.5c0 .8-.7 1.5-1.5 1.5h-15C3.7 20 3 19.3 3 18.5v-12z" />,
+  link: (<><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1" /><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" /></>),
+  globe: (<><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3c2.8 3 2.8 15 0 18M12 3c-2.8 3-2.8 15 0 18" /></>),
+  mail: (<><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M3.5 7l8.5 6 8.5-6" /></>),
+  phone: <path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a1.5 1.5 0 0 1-1.6 1.5C10.9 20 4 13.1 3.5 5.6A1.5 1.5 0 0 1 5 4z" />,
+  check: <path d="M5 12.5l4.5 4.5L19 7.5" />,
+  checkCircle: (<><circle cx="12" cy="12" r="9" /><path d="M8 12.5l3 3 5-6" /></>),
+  camera: (<><path d="M4 8h3l1.5-2.5h7L17 8h3v11H4z" /><circle cx="12" cy="13" r="3.5" /></>),
+  copy: (<><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" /></>),
+  x: <path d="M6 6l12 12M18 6L6 18" />,
+  external: <path d="M14 4h6v6M20 4l-9 9M18 14v5H5V6h5" />,
+};
+
+export default function Icon({ name, size = 18, className }) {
+  return (
+    <svg
+      className={className}
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {ICONS[name]}
+    </svg>
+  );
+}
+
+
+----- FILE: jobs-frontend/components/profile/Modal.js -----
+"use client";
+
+import { useEffect, useRef } from 'react';
+import Icon from './Icon';
+
+const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled])';
+
+export default function Modal({ title, onClose, onSubmit, busy = false, footer, children }) {
+  const ref = useRef(null);
+  const closeRef = useRef(onClose);
+  const busyRef = useRef(busy);
+  closeRef.current = onClose;
+  busyRef.current = busy;
+
+  useEffect(() => {
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const root = ref.current;
+    root?.querySelector('input:not([type=hidden]):not([type=checkbox]),select,textarea')?.focus();
+
+    const onKey = (e) => {
+      if (e.key === 'Escape' && !busyRef.current) { closeRef.current(); return; }
+      if (e.key !== 'Tab' || !root) return;
+      const items = [...root.querySelectorAll(FOCUSABLE)];
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.body.style.overflow = prev;
+    };
+  }, []);
+
+  const content = (
+    <>
+      <div className="pf-modal-body">{children}</div>
+      {footer && <div className="pf-modal-foot">{footer}</div>}
+    </>
+  );
+
+  return (
+    <div className="pf-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
+      <div className="pf-modal" role="dialog" aria-modal="true" aria-labelledby="pf-modal-title" ref={ref}>
+        <header className="pf-modal-head">
+          <h2 id="pf-modal-title">{title}</h2>
+          <button type="button" className="pf-icon-btn" onClick={onClose} disabled={busy} aria-label="إغلاق">
+            <Icon name="x" />
+          </button>
+        </header>
+        {onSubmit ? <form onSubmit={onSubmit} noValidate>{content}</form> : content}
+      </div>
+    </div>
+  );
+}
+
+
+----- FILE: jobs-frontend/components/profile/ProfileEditor.js -----
+"use client";
+
+import { useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import Avatar from './Avatar';
+
+const API = '/profile-api/profile';
+const MAX_PHOTO = 3 * 1024 * 1024;
+const MAX_CV = 5 * 1024 * 1024;
+const LABELS = {
+  name: 'name', phone: 'phone', headline: 'headline', location: 'location', summary: 'summary',
+  skills: 'skills', birth_date: 'birth date', national_number: 'national number',
+};
+
+async function call(path, options = {}) {
+  try {
+    const res = await fetch(`${API}${path}`, { credentials: 'same-origin', ...options });
+    if (res.status === 401) { window.location.assign('/login?next=%2Faccount%2Fprofile'); return { ok: false, errors: {}, message: '' }; }
+    const data = await res.json().catch(() => null);
+    if (res.ok) return { ok: true, data };
+    const errors = {};
+    for (const [key, value] of Object.entries(data?.errors ?? {})) errors[key] = Array.isArray(value) ? value[0] : String(value);
+    const message = res.status === 413
+      ? 'That file is too large.'
+      : Object.values(errors)[0] || data?.message || 'Something went wrong. Please try again.';
+    return { ok: false, errors, message };
+  } catch {
+    return { ok: false, errors: {}, message: 'Network problem. Check your connection and try again.' };
+  }
+}
+
+const toForm = (p) => ({
+  name: p.name || '',
+  phone: p.phone || '',
+  headline: p.headline || '',
+  location: p.location || '',
+  summary: p.summary || '',
+  skills: (p.skills || []).join(', '),
+  birth_date: p.birth_date || '',
+  national_number: '',
+});
+
+const splitSkills = (text) => text.split(/[,\n;،]+/).map((s) => s.trim()).filter(Boolean);
+
+export default function ProfileEditor({ initial }) {
+  const router = useRouter();
+  const [profile, setProfile] = useState(initial);
+  const [form, setForm] = useState(() => toForm(initial));
+  const [clearNumber, setClearNumber] = useState(false);
+  const [overwrite, setOverwrite] = useState(false);
+  const [errors, setErrors] = useState({});
+  const [notice, setNotice] = useState({ kind: '', text: '' });
+  const [busy, setBusy] = useState('');
+  const photoInput = useRef(null);
+  const cvInput = useRef(null);
+
+  const say = (kind, text) => setNotice({ kind, text });
+  const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
+
+  /** Put CV guesses into the form. Empty fields only, unless "overwrite" is ticked. Nothing is saved yet. */
+  function applyAutofill(auto, force = overwrite) {
+    if (!auto?.readable) {
+      say('warn', 'We could not read text from this CV (it may be a scanned image). Fill the fields by hand.');
+      return;
+    }
+    const fields = auto.fields || {};
+    const filled = [];
+    const next = { ...form };
+    for (const key of ['name', 'phone', 'headline', 'location', 'summary', 'birth_date', 'national_number']) {
+      const guess = fields[key];
+      if (!guess) continue;
+      const has = key === 'national_number' ? profile.has_national_number && !clearNumber : Boolean(form[key]);
+      if (!has || force) { next[key] = guess; filled.push(LABELS[key]); }
+    }
+    if (fields.skills?.length) {
+      const existing = splitSkills(form.skills);
+      const seen = new Set(existing.map((s) => s.toLowerCase()));
+      const added = fields.skills.filter((s) => !seen.has(s.toLowerCase()));
+      if (added.length) { next.skills = [...existing, ...added].join(', '); filled.push(LABELS.skills); }
+    }
+    setForm(next);
+    say('ok', filled.length
+      ? `Filled in from your CV: ${filled.join(', ')}. Review it, then press Save.`
+      : 'Nothing new was found in your CV.');
+  }
+
+  async function uploadPhoto(file) {
+    if (!file) return;
+    if (!/^image\/(jpeg|png|webp)$/.test(file.type)) return say('err', 'Use a JPG, PNG or WebP image.');
+    if (file.size > MAX_PHOTO) return say('err', 'The photo must be 3 MB or smaller.');
+    setBusy('photo'); say('', '');
+    const body = new FormData(); body.append('photo', file);
+    const r = await call('/photo', { method: 'POST', body });
+    setBusy('');
+    if (!r.ok) return r.message && say('err', r.message);
+    setProfile(r.data.profile); say('ok', 'Photo updated.'); router.refresh();
+  }
+
+  async function removePhoto() {
+    setBusy('photo');
+    const r = await call('/photo', { method: 'DELETE' });
+    setBusy('');
+    if (!r.ok) return r.message && say('err', r.message);
+    setProfile(r.data.profile); say('ok', 'Photo removed.'); router.refresh();
+  }
+
+  async function uploadCv(file) {
+    if (!file) return;
+    if (!/\.(pdf|docx)$/i.test(file.name)) return say('err', 'Upload your CV as a PDF or DOCX file.');
+    if (file.size > MAX_CV) return say('err', 'The CV must be 5 MB or smaller.');
+    setBusy('cv'); say('', '');
+    const body = new FormData(); body.append('cv', file);
+    const r = await call('/cv', { method: 'POST', body });
+    setBusy('');
+    if (!r.ok) return r.message && say('err', r.message);
+    setProfile(r.data.profile); router.refresh();
+    applyAutofill(r.data.autofill);
+  }
+
+  async function runAutofill() {
+    setBusy('autofill'); say('', '');
+    const r = await call('/cv/autofill', { method: 'POST' });
+    setBusy('');
+    if (!r.ok) return r.message && say('err', r.message);
+    applyAutofill(r.data.autofill);
+  }
+
+  async function removeCv() {
+    setBusy('cv');
+    const r = await call('/cv', { method: 'DELETE' });
+    setBusy('');
+    if (!r.ok) return r.message && say('err', r.message);
+    setProfile(r.data.profile); say('ok', 'CV removed.'); router.refresh();
+  }
+
+  async function save(e) {
+    e.preventDefault();
+    setBusy('save'); setErrors({}); say('', '');
+    const body = {
+      name: form.name,
+      phone: form.phone,
+      headline: form.headline,
+      location: form.location,
+      summary: form.summary,
+      skills: splitSkills(form.skills),
+      birth_date: form.birth_date || null,
+    };
+    if (clearNumber) body.clear_national_number = true;
+    else if (form.national_number.trim()) body.national_number = form.national_number;
+
+    const r = await call('', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    setBusy('');
+    if (!r.ok) { setErrors(r.errors); return r.message && say('err', r.message); }
+    setProfile(r.data.profile);
+    setForm(toForm(r.data.profile));
+    setClearNumber(false);
+    say('ok', 'Profile saved.');
+    router.refresh();
+  }
+
+  const field = (id, label, props = {}, hint) => (
+    <div className="fld">
+      <label htmlFor={id}>{label}</label>
+      {props.as === 'textarea' ? (
+        <textarea id={id} name={id} rows={4} maxLength={2000} value={form[id]} onChange={set(id)} aria-invalid={errors[id] ? 'true' : undefined} />
+      ) : (
+        <input id={id} name={id} value={form[id]} onChange={set(id)} aria-invalid={errors[id] ? 'true' : undefined} {...props} />
+      )}
+      {errors[id] ? <p className="err">{errors[id]}</p> : hint ? <p className="hint">{hint}</p> : null}
+    </div>
+  );
+
+  return (
+    <div className="pf-editor">
+      <div className={`pf-notice ${notice.kind ? `pf-notice--${notice.kind}` : ''}`} role="status" aria-live="polite">{notice.text}</div>
+
+      <section className="pf-card" aria-labelledby="ed-photo">
+        <h2 id="ed-photo">Photo</h2>
+        <div className="pf-photo">
+          <Avatar profile={profile} size={112} />
+          <div className="pf-photo__btns">
+            <input ref={photoInput} type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(e) => { uploadPhoto(e.target.files?.[0]); e.target.value = ''; }} />
+            <button type="button" className="btn btn--primary" disabled={busy === 'photo'} onClick={() => photoInput.current?.click()}>
+              {busy === 'photo' ? 'Uploading...' : profile.has_photo ? 'Change photo' : 'Upload photo'}
+            </button>
+            {profile.has_photo && <button type="button" className="btn btn--ghost" disabled={busy === 'photo'} onClick={removePhoto}>Remove</button>}
+            <p className="hint">JPG, PNG or WebP, up to 3 MB. It is cropped to a square.</p>
+          </div>
+        </div>
+      </section>
+
+      <section className="pf-card" aria-labelledby="ed-cv">
+        <h2 id="ed-cv">CV and auto-fill</h2>
+        {profile.has_cv && <p className="pf-cv__name">{profile.cv_name}</p>}
+        <input ref={cvInput} type="file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden onChange={(e) => { uploadCv(e.target.files?.[0]); e.target.value = ''; }} />
+        <div className="pf-actions pf-actions--tight">
+          <button type="button" className="btn btn--primary" disabled={busy === 'cv'} onClick={() => cvInput.current?.click()}>
+            {busy === 'cv' ? 'Uploading...' : profile.has_cv ? 'Replace CV' : 'Upload CV'}
+          </button>
+          {profile.has_cv && (
+            <>
+              <button type="button" className="btn btn--ghost" disabled={busy === 'autofill'} onClick={runAutofill}>
+                {busy === 'autofill' ? 'Reading...' : 'Auto-fill from CV'}
+              </button>
+              <a className="btn btn--ghost" href="/profile-api/profile/cv" download>Download</a>
+              <button type="button" className="btn btn--ghost" disabled={busy === 'cv'} onClick={removeCv}>Remove</button>
+            </>
+          )}
+        </div>
+        <label className="pf-check">
+          <input type="checkbox" checked={overwrite} onChange={(e) => setOverwrite(e.target.checked)} />
+          Replace fields I already filled in
+        </label>
+        <p className="hint">PDF or DOCX, up to 5 MB. We read your CV on our server to suggest answers. Nothing is saved until you press Save.</p>
+      </section>
+
+      <form className="pf-card pf-form" onSubmit={save} noValidate aria-labelledby="ed-details">
+        <h2 id="ed-details">Your details</h2>
+        {field('name', 'Full name', { autoComplete: 'name', maxLength: 80, required: true })}
+        {field('headline', 'Job title', { maxLength: 120, placeholder: 'e.g. Laravel developer' })}
+        {field('phone', 'Phone', { type: 'tel', inputMode: 'tel', autoComplete: 'tel', maxLength: 32, dir: 'ltr' })}
+        {field('location', 'Location', { autoComplete: 'address-level2', maxLength: 120, placeholder: 'City, Country' })}
+        {field('birth_date', 'Birth date', { type: 'date', autoComplete: 'bday', max: new Date().toISOString().slice(0, 10) })}
+
+        <div className="fld">
+          <label htmlFor="national_number">National number</label>
+          <input
+            id="national_number" name="national_number" inputMode="numeric" autoComplete="off" maxLength={24} dir="ltr"
+            value={form.national_number} onChange={set('national_number')} disabled={clearNumber}
+            placeholder={profile.has_national_number ? `Saved: ${profile.national_number_masked}. Type to replace.` : '14 digits'}
+            aria-invalid={errors.national_number ? 'true' : undefined}
+          />
+          {errors.national_number ? <p className="err">{errors.national_number}</p> : <p className="hint">Stored encrypted and shown masked. A valid 14-digit number also fills your birth date.</p>}
+          {profile.has_national_number && (
+            <label className="pf-check">
+              <input type="checkbox" checked={clearNumber} onChange={(e) => setClearNumber(e.target.checked)} />
+              Remove my saved national number
+            </label>
+          )}
+        </div>
+
+        {field('skills', 'Skills', { maxLength: 800, placeholder: 'PHP, Laravel, SQL' }, 'Separate skills with commas.')}
+        {field('summary', 'About you', { as: 'textarea' })}
+
+        <button type="submit" className="auth-submit" disabled={busy === 'save'}>{busy === 'save' ? 'Saving...' : 'Save profile'}</button>
+      </form>
+    </div>
+  );
+}
+
+
+----- FILE: jobs-frontend/components/profile/ProfileView.js -----
+"use client";
+
+import { useEffect, useRef, useState } from 'react';
+import Icon from './Icon';
+import ShareMenu from './ShareMenu';
+import { ItemEditor, PersonalEditor, HeaderEditor, LinksEditor, TagsEditor } from './Editors';
+import ProfileImageModal from '../ProfileImageModal';
+import { saveProfileAction, saveAvatarAction } from '../../app/auth/profile-actions';
+import {
+  SECTIONS, LIST_KEYS, LINK_TYPES, GENDERS, MARITAL, CURRENCIES,
+  normalize, blank, calcAge, ar, arGroup, linkHref,
+} from '../../lib/profile';
+import './profile.css';
+
+const SKILL_SUGGESTIONS = ['Python', 'JavaScript', 'SQL', 'Excel', 'التواصل', 'العمل الجماعي', 'حل المشكلات', 'إدارة الوقت'];
+const INTEREST_SUGGESTIONS = ['القراءة', 'البرمجة', 'التطوع', 'السفر', 'الرياضة', 'التصوير'];
+
+const readAsDataURL = (file) =>
+  new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = () => reject(new Error('read'));
+    r.readAsDataURL(file);
+  });
+
+/* ---------- small pieces ---------- */
+
+function ExpandText({ text, lines = 3 }) {
+  const ref = useRef(null);
+  const [open, setOpen] = useState(false);
+  const [clamped, setClamped] = useState(false);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (el) setClamped(el.scrollHeight > el.clientHeight + 1);
+  }, [text]);
+
+  return (
+    <>
+      <p ref={ref} className={`pf-text${open ? '' : ' is-clamped'}`} style={{ '--lines': lines }}>{text}</p>
+      {(clamped || open) && (
+        <button type="button" className="pf-more" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+          {open ? 'عرض أقل' : 'عرض المزيد'}
+        </button>
+      )}
+    </>
+  );
+}
+
+function SectionHead({ title, editable, onClick, icon = 'plus', label }) {
+  return (
+    <header className="pf-card-head">
+      <h2>{title}</h2>
+      {editable && (
+        <button type="button" className={`pf-icon-btn${icon === 'plus' ? ' pf-add' : ''}`} onClick={onClick} aria-label={label}>
+          <Icon name={icon} />
+        </button>
+      )}
+    </header>
+  );
+}
+
+function ListSection({ section, items, editable, onAdd, onEdit }) {
+  const cfg = SECTIONS[section];
+  if (!editable && !items.length) return null;
+
+  return (
+    <section className="pf-card" aria-label={cfg.title}>
+      <SectionHead title={cfg.title} editable={editable} onClick={onAdd} label={`إضافة ${cfg.singular}`} />
+      {items.length ? (
+        <ul className="pf-items">
+          {items.map((it, i) => {
+            const v = cfg.view(it);
+            const href = v.url ? linkHref('website', v.url) : null;
+            return (
+              <li key={it.id || i} className="pf-item">
+                <span className="pf-item-ico"><Icon name={cfg.icon} size={20} /></span>
+                <div className="pf-item-body">
+                  <h3>{v.title}</h3>
+                  {v.sub && <p className="pf-sub">{v.sub}</p>}
+                  {v.meta && <p className="pf-meta">{v.meta}</p>}
+                  {v.extra && <p className="pf-meta">{v.extra}</p>}
+                  {v.desc && <ExpandText text={v.desc} />}
+                  {href && (
+                    <a className="pf-ext" href={href} target="_blank" rel="noopener noreferrer nofollow">
+                      <Icon name="external" size={14} /> عرض الرابط
+                    </a>
+                  )}
+                </div>
+                {editable && (
+                  <button type="button" className="pf-icon-btn pf-item-edit" onClick={() => onEdit(i)} aria-label={`تعديل ${v.title}`}>
+                    <Icon name="pencil" size={16} />
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <div className="pf-empty">
+          <p>{cfg.empty}</p>
+          <button type="button" className="pf-btn pf-btn-outline" onClick={onAdd}><Icon name="plus" size={16} /> إضافة {cfg.singular}</button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function TagsSection({ title, items, editable, onEdit, emptyText }) {
+  if (!editable && !items.length) return null;
+  return (
+    <section className="pf-card" aria-label={title}>
+      <SectionHead title={title} editable={editable} onClick={onEdit} icon={items.length ? 'pencil' : 'plus'} label={`تعديل ${title}`} />
+      {items.length ? (
+        <ul className="pf-chips">
+          {items.map((t) => (
+            <li className="pf-chip" key={t}><Icon name="checkCircle" size={14} />{t}</li>
+          ))}
+        </ul>
+      ) : (
+        <div className="pf-empty">
+          <p>{emptyText}</p>
+          <button type="button" className="pf-btn pf-btn-outline" onClick={onEdit}><Icon name="plus" size={16} /> إضافة</button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/* ---------- main view ---------- */
+
+export default function ProfileView({ initial, editable = false }) {
+  const [profile, setProfile] = useState(() => ({ ...initial, data: normalize(initial.data) }));
+  const [editor, setEditor] = useState(null);
+  const [photoOpen, setPhotoOpen] = useState(false);
+  const [toast, setToast] = useState(null);
+  const timer = useRef(null);
+
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  const d = profile.data;
+  const p = d.personal || {};
+  const close = () => setEditor(null);
+
+  function flash(msg) {
+    setToast(msg);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setToast(null), 2600);
+  }
+
+  async function persist(nextData, nextPublic = profile.is_public) {
+    const res = await saveProfileAction(nextData, nextPublic);
+    if (!res.ok) return { ok: false, error: res.error };
+    setProfile((prev) => ({
+      ...prev,
+      slug: res.profile.slug,
+      is_public: res.profile.is_public,
+      data: normalize(res.profile.data),
+    }));
+    flash('تم الحفظ بنجاح');
+    return { ok: true };
+  }
+
+  const saveItem = (section, index, item) => {
+    const list = [...d[section]];
+    if (index === null) list.unshift(item);
+    else list[index] = item;
+    return persist({ ...d, [section]: list });
+  };
+  const deleteItem = (section, index) => persist({ ...d, [section]: d[section].filter((_, i) => i !== index) });
+
+  async function togglePublic(next) {
+    const r = await persist(d, next);
+    if (!r.ok) flash(r.error);
+  }
+
+  async function onAvatar(file) {
+    if (file === undefined) return; // unchanged
+    const dataUrl = file ? await readAsDataURL(file) : null;
+    const res = await saveAvatarAction(dataUrl);
+    if (!res.ok) throw new Error(res.error);
+    setProfile((prev) => ({ ...prev, avatar: res.avatar }));
+    flash(file ? 'تم تحديث الصورة الشخصية' : 'تم حذف الصورة الشخصية');
+  }
+
+  /* personal card rows */
+  const age = p.age ?? calcAge(p.birth_date);
+  const salary = p.expected_salary ? `${arGroup(p.expected_salary)} ${CURRENCIES[p.salary_currency || 'EGP'] || ''}` : null;
+  const rows = [
+    { label: 'العمر', value: age !== null && age !== undefined ? `${ar(age)} سنة` : null },
+    { label: 'الجنسية', value: p.nationality },
+    { label: 'النوع', value: GENDERS[p.gender] },
+    { label: 'الحالة الاجتماعية', value: MARITAL[p.marital_status] },
+    ...(editable ? [{ label: 'الراتب المتوقع', value: salary, hint: 'خاص بك' }] : []),
+  ];
+  const visibleRows = editable ? rows : rows.filter((r) => r.value);
+  const showPersonal = editable || visibleRows.length > 0 || d.summary;
+
+  const initialLetter = (d.name || '?').trim().charAt(0).toUpperCase();
+  const avatarEl = profile.avatar ? <img src={profile.avatar} alt="" /> : <span aria-hidden="true">{initialLetter}</span>;
+
+  return (
+    <>
+      {/* ---------- header card ---------- */}
+      <section className="pf-card pf-head" aria-label="البيانات الأساسية">
+        <div className="pf-head-main">
+          {editable ? (
+            <button type="button" className="pf-avatar pf-avatar-btn" onClick={() => setPhotoOpen(true)} aria-label="تغيير الصورة الشخصية">
+              {avatarEl}
+              <span className="pf-avatar-cam"><Icon name="camera" size={22} /></span>
+            </button>
+          ) : (
+            <div className="pf-avatar" role="img" aria-label={d.name}>{avatarEl}</div>
+          )}
+
+          <div className="pf-id">
+            <h1>{d.name}</h1>
+            {d.headline && <p className="pf-headline">{d.headline}</p>}
+            {d.location && <p className="pf-loc">{d.location}</p>}
+
+            {d.links.length > 0 && (
+              <ul className="pf-links">
+                {d.links.map((l, i) => {
+                  const href = linkHref(l.type, l.value);
+                  const t = LINK_TYPES.find((x) => x.id === l.type);
+                  if (!href) return null;
+                  const ext = href.startsWith('http');
+                  return (
+                    <li key={`${l.type}-${i}`}>
+                      <a href={href} {...(ext ? { target: '_blank', rel: 'noopener noreferrer nofollow' } : {})}>
+                        <Icon name={t?.icon || 'link'} size={15} />
+                        {t?.label || l.type}
+                      </a>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {editable && (
+              <button type="button" className="pf-linkbtn" onClick={() => setEditor({ kind: 'links' })}>
+                {d.links.length ? 'تعديل روابط التواصل' : '+ أضف روابط التواصل'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="pf-actions">
+          {editable && (
+            <button type="button" className="pf-icon-btn" onClick={() => setEditor({ kind: 'header' })} aria-label="تعديل البيانات الأساسية">
+              <Icon name="pencil" />
+            </button>
+          )}
+          <ShareMenu
+            slug={profile.slug}
+            name={d.name}
+            headline={d.headline}
+            isPublic={profile.is_public}
+            canToggle={editable}
+            onTogglePublic={togglePublic}
+          />
+        </div>
+      </section>
+
+      {/* ---------- personal info ---------- */}
+      {showPersonal && (
+        <section className="pf-card" aria-label="المعلومات الشخصية">
+          <SectionHead title="المعلومات الشخصية" editable={editable} icon="pencil" onClick={() => setEditor({ kind: 'personal' })} label="تعديل المعلومات الشخصية" />
+          {visibleRows.length > 0 && (
+            <dl className="pf-facts">
+              {visibleRows.map((r) => (
+                <div key={r.label}>
+                  <dt>{r.label}{r.hint && <small>{r.hint}</small>}</dt>
+                  <dd>{r.value || '—'}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
+          {(d.summary || editable) && (
+            <div className="pf-summary">
+              <h3>الملخص المهني</h3>
+              {d.summary ? <ExpandText text={d.summary} /> : <p className="pf-muted">أضف نبذة قصيرة تعرّف بك.</p>}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* ---------- repeatable sections ---------- */}
+      {LIST_KEYS.map((s) => (
+        <ListSection
+          key={s}
+          section={s}
+          items={d[s]}
+          editable={editable}
+          onAdd={() => setEditor({ kind: 'item', section: s, index: null, item: blank(s) })}
+          onEdit={(i) => setEditor({ kind: 'item', section: s, index: i, item: d[s][i] })}
+        />
+      ))}
+
+      <TagsSection title="الاهتمامات" items={d.interests} editable={editable} onEdit={() => setEditor({ kind: 'tags', key: 'interests' })} emptyText="أضف اهتماماتك ليتعرف عليك أصحاب العمل أكثر." />
+      <TagsSection title="المهارات" items={d.skills} editable={editable} onEdit={() => setEditor({ kind: 'tags', key: 'skills' })} emptyText="أضف مهاراتك لتظهر في نتائج البحث." />
+
+      {/* ---------- editors ---------- */}
+      {editable && editor?.kind === 'header' && (
+        <HeaderEditor data={d} onClose={close} onSave={(patch) => persist({ ...d, ...patch })} />
+      )}
+      {editable && editor?.kind === 'personal' && (
+        <PersonalEditor personal={p} summary={d.summary} onClose={close} onSave={({ personal, summary }) => persist({ ...d, personal, summary })} />
+      )}
+      {editable && editor?.kind === 'links' && (
+        <LinksEditor links={d.links} onClose={close} onSave={(links) => persist({ ...d, links })} />
+      )}
+      {editable && editor?.kind === 'tags' && (
+        <TagsEditor
+          title={editor.key === 'skills' ? 'المهارات' : 'الاهتمامات'}
+          items={d[editor.key]}
+          max={editor.key === 'skills' ? 60 : 20}
+          placeholder={editor.key === 'skills' ? 'اكتب مهارة ثم اضغط Enter' : 'اكتب اهتماماً ثم اضغط Enter'}
+          suggestions={editor.key === 'skills' ? SKILL_SUGGESTIONS : INTEREST_SUGGESTIONS}
+          onClose={close}
+          onSave={(list) => persist({ ...d, [editor.key]: list })}
+        />
+      )}
+      {editable && editor?.kind === 'item' && (
+        <ItemEditor
+          key={editor.item.id}
+          section={editor.section}
+          item={editor.item}
+          isNew={editor.index === null}
+          onClose={close}
+          onSave={(item) => saveItem(editor.section, editor.index, item)}
+          onDelete={() => deleteItem(editor.section, editor.index)}
+        />
+      )}
+
+      {editable && (
+        <ProfileImageModal open={photoOpen} onClose={() => setPhotoOpen(false)} initialSrc={profile.avatar || null} onSave={onAvatar} />
+      )}
+
+      {toast && <div className="pf-toast" role="status">{toast}</div>}
+    </>
+  );
+}
+
+
+----- FILE: jobs-frontend/components/profile/RevealNumber.js -----
+"use client";
+
+import { useEffect, useRef, useState } from 'react';
+
+/** Shows the masked national number; "Show" asks the server for the real one and hides it again after 30 s. */
+export default function RevealNumber({ masked }) {
+  const [value, setValue] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const timer = useRef(null);
+
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  async function toggle() {
+    if (value) { setValue(null); return; }
+    setBusy(true); setError('');
+    try {
+      const res = await fetch('/profile-api/profile/national-number', { credentials: 'same-origin' });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.national_number) throw new Error();
+      setValue(data.national_number);
+      clearTimeout(timer.current);
+      timer.current = setTimeout(() => setValue(null), 30000);
+    } catch {
+      setError('Could not load it. Try again.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <span className="pf-reveal">
+      <span className="pf-mono" dir="ltr">{value || masked}</span>
+      <button type="button" className="pf-link" onClick={toggle} disabled={busy} aria-pressed={Boolean(value)}>
+        {busy ? '...' : value ? 'Hide' : 'Show'}
+      </button>
+      {error && <span className="pf-err" role="alert">{error}</span>}
+    </span>
+  );
+}
+
+
+----- FILE: jobs-frontend/components/profile/ShareMenu.js -----
+"use client";
+
+import { useEffect, useRef, useState } from 'react';
+import Icon from './Icon';
+import { BRAND } from '../../lib/brand';
+
+const enc = encodeURIComponent;
+
+export default function ShareMenu({ slug, name, headline, isPublic, canToggle = false, onTogglePublic }) {
+  const [open, setOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [origin, setOrigin] = useState('');
+  const [canNative, setCanNative] = useState(false);
+  const [toggling, setToggling] = useState(false);
+  const wrap = useRef(null);
+  const input = useRef(null);
+
+  useEffect(() => {
+    setOrigin(window.location.origin);
+    setCanNative(typeof navigator.share === 'function');
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e) => { if (!wrap.current?.contains(e.target)) setOpen(false); };
+    const onKey = (e) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  const url = origin && slug ? `${origin}/p/${slug}` : '';
+  const text = `${name}${headline ? ` — ${headline}` : ''} | ${BRAND.name}`;
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(url);
+    } catch {
+      input.current?.select();
+      document.execCommand('copy');
+    }
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  }
+
+  async function nativeShare() {
+    try { await navigator.share({ title: name, text, url }); } catch {}
+  }
+
+  async function toggle() {
+    setToggling(true);
+    try { await onTogglePublic?.(!isPublic); } finally { setToggling(false); }
+  }
+
+  const targets = [
+    { id: 'whatsapp', label: 'واتساب', glyph: 'W', color: '#25d366', href: `https://wa.me/?text=${enc(`${text} ${url}`)}` },
+    { id: 'linkedin', label: 'لينكدإن', glyph: 'in', color: '#0a66c2', href: `https://www.linkedin.com/sharing/share-offsite/?url=${enc(url)}` },
+    { id: 'facebook', label: 'فيسبوك', glyph: 'f', color: '#1877f2', href: `https://www.facebook.com/sharer/sharer.php?u=${enc(url)}` },
+    { id: 'x', label: 'إكس', glyph: 'X', color: '#111827', href: `https://twitter.com/intent/tweet?text=${enc(text)}&url=${enc(url)}` },
+    { id: 'telegram', label: 'تيليجرام', glyph: 'T', color: '#229ed9', href: `https://t.me/share/url?url=${enc(url)}&text=${enc(text)}` },
+    { id: 'email', label: 'البريد', icon: 'mail', color: '#6b7280', href: `mailto:?subject=${enc(text)}&body=${enc(url)}` },
+  ];
+
+  return (
+    <div className="pf-share" ref={wrap}>
+      <button
+        type="button"
+        className="pf-icon-btn"
+        onClick={() => setOpen((v) => !v)}
+        aria-label="مشاركة الملف الشخصي"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+      >
+        <Icon name="share" />
+      </button>
+
+      {open && (
+        <div className="pf-pop" role="dialog" aria-label="مشاركة الملف الشخصي">
+          <p className="pf-pop-title">مشاركة الملف الشخصي</p>
+
+          {isPublic ? (
+            <>
+              <div className="pf-copy">
+                <input ref={input} readOnly dir="ltr" value={url} onFocus={(e) => e.target.select()} aria-label="رابط الملف الشخصي" />
+                <button type="button" className={`pf-copy-btn${copied ? ' is-done' : ''}`} onClick={copy}>
+                  <Icon name={copied ? 'check' : 'copy'} size={16} />
+                  <span>{copied ? 'تم النسخ' : 'نسخ'}</span>
+                </button>
+              </div>
+
+              <ul className="pf-targets">
+                {targets.map((t) => (
+                  <li key={t.id}>
+                    <a href={t.href} target="_blank" rel="noopener noreferrer">
+                      <span className="pf-target-dot" style={{ background: t.color }}>
+                        {t.icon ? <Icon name={t.icon} size={16} /> : t.glyph}
+                      </span>
+                      {t.label}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+
+              {canNative && (
+                <button type="button" className="pf-pop-native" onClick={nativeShare}>مشاركة عبر التطبيقات…</button>
+              )}
+            </>
+          ) : (
+            <p className="pf-pop-note">ملفك الشخصي خاص حالياً. فعّل المشاركة العامة ليتمكن الآخرون من فتح الرابط.</p>
+          )}
+
+          {canToggle && (
+            <div className="pf-switch-row">
+              <span id="pf-public-label">{isPublic ? 'الملف عام عبر الرابط' : 'الملف خاص'}</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={isPublic}
+                aria-labelledby="pf-public-label"
+                className={`pf-switch${isPublic ? ' is-on' : ''}`}
+                onClick={toggle}
+                disabled={toggling}
+              >
+                <span />
+              </button>
+            </div>
+          )}
+          {canToggle && isPublic && (
+            <p className="pf-pop-hint">يرى الزائر اسمك وخبراتك ومهاراتك وروابطك. لا يظهر الراتب المتوقع ولا تاريخ الميلاد.</p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+
+----- FILE: jobs-backend/app/Http/Controllers/ProfileController.php -----
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\Profile;
+use App\Models\User;
+use Carbon\Carbon;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
+
+class ProfileController extends Controller
+{
+    private const MAX_AVATAR_BYTES = 500000;
+
+    /** Repeatable sections and the rules for each item's fields. */
+    private const LISTS = [
+        'experience' => [
+            'title' => 'required|string|max:120',
+            'company' => 'required|string|max:120',
+            'location' => 'nullable|string|max:120',
+            'from' => 'nullable|date_format:Y-m',
+            'to' => 'nullable|date_format:Y-m',
+            'current' => 'nullable|boolean',
+            'description' => 'nullable|string|max:2000',
+        ],
+        'education' => [
+            'degree' => 'nullable|string|max:60',
+            'school' => 'required|string|max:160',
+            'field' => 'nullable|string|max:160',
+            'from' => 'nullable|digits:4',
+            'to' => 'nullable|digits:4',
+            'grade' => 'nullable|string|max:60',
+        ],
+        'courses' => [
+            'title' => 'required|string|max:160',
+            'provider' => 'nullable|string|max:160',
+            'date' => 'nullable|date_format:Y-m',
+        ],
+        'certificates' => [
+            'title' => 'required|string|max:160',
+            'issuer' => 'nullable|string|max:160',
+            'date' => 'nullable|date_format:Y-m',
+            'url' => 'nullable|url:http,https|max:300',
+        ],
+        'projects' => [
+            'title' => 'required|string|max:160',
+            'url' => 'nullable|url:http,https|max:300',
+            'date' => 'nullable|date_format:Y-m',
+            'description' => 'nullable|string|max:2000',
+        ],
+    ];
+
+    public function show(Request $request): JsonResponse
+    {
+        return response()->json(['profile' => $this->present($this->ensure($request->user()))]);
+    }
+
+    public function update(Request $request): JsonResponse
+    {
+        $v = $request->validate($this->rules());
+
+        $profile = $this->ensure($request->user());
+        $profile->data = $v['data'];
+        if (array_key_exists('is_public', $v)) {
+            $profile->is_public = (bool) $v['is_public'];
+        }
+        $profile->save();
+
+        return response()->json(['profile' => $this->present($profile)]);
+    }
+
+    public function avatar(Request $request): JsonResponse
+    {
+        $v = $request->validate(['avatar' => ['nullable', 'string', 'max:700000']]);
+        $avatar = $v['avatar'] ?? null;
+
+        if ($avatar !== null) {
+            if (!preg_match('#^data:image/(jpeg|png|webp);base64,#', substr($avatar, 0, 40), $m)) {
+                throw ValidationException::withMessages(['avatar' => ['Unsupported image type.']]);
+            }
+            $raw = base64_decode(substr($avatar, strlen($m[0])), true);
+            if ($raw === false || strlen($raw) > self::MAX_AVATAR_BYTES || @getimagesizefromstring($raw) === false) {
+                throw ValidationException::withMessages(['avatar' => ['Invalid image.']]);
+            }
+        }
+
+        $profile = $this->ensure($request->user());
+        $profile->avatar = $avatar;
+        $profile->save();
+
+        return response()->json(['avatar' => $profile->avatar]);
+    }
+
+    /** Read-only profile for the share link. Private data is removed. */
+    public function publicShow(string $slug): JsonResponse
+    {
+        $profile = Profile::where('slug', $slug)->where('is_public', true)->first();
+        abort_if(!$profile, 404);
+
+        $data = $profile->data ?? [];
+        $personal = $data['personal'] ?? [];
+
+        if (!empty($personal['birth_date'])) {
+            try {
+                $personal['age'] = Carbon::parse($personal['birth_date'])->age;
+            } catch (\Throwable) {
+            }
+        }
+        unset($personal['birth_date'], $personal['expected_salary'], $personal['salary_currency']);
+        $data['personal'] = $personal;
+
+        return response()->json([
+            'profile' => [
+                'slug' => $profile->slug,
+                'is_public' => true,
+                'data' => $data,
+                'avatar' => $profile->avatar,
+            ],
+        ]);
+    }
+
+    // ---------------------------------------------------------------
+
+    private function rules(): array
+    {
+        $rules = [
+            'is_public' => ['sometimes', 'boolean'],
+            'data' => ['required', 'array'],
+            'data.name' => ['required', 'string', 'min:2', 'max:100'],
+            'data.headline' => ['nullable', 'string', 'max:120'],
+            'data.location' => ['nullable', 'string', 'max:120'],
+            'data.summary' => ['nullable', 'string', 'max:3000'],
+
+            'data.personal' => ['nullable', 'array'],
+            'data.personal.birth_date' => ['nullable', 'date', 'before:today'],
+            'data.personal.nationality' => ['nullable', 'string', 'max:60'],
+            'data.personal.gender' => ['nullable', 'in:male,female'],
+            'data.personal.marital_status' => ['nullable', 'in:single,married,divorced,widowed'],
+            'data.personal.expected_salary' => ['nullable', 'integer', 'min:0', 'max:100000000'],
+            'data.personal.salary_currency' => ['nullable', 'in:EGP,USD,SAR,AED,EUR'],
+
+            'data.links' => ['nullable', 'array', 'max:8'],
+            'data.links.*.type' => ['required', 'in:linkedin,github,website,twitter,facebook,behance,email,phone'],
+            'data.links.*.value' => ['required', 'string', 'max:200'],
+
+            'data.skills' => ['nullable', 'array', 'max:60'],
+            'data.skills.*' => ['string', 'max:40'],
+            'data.interests' => ['nullable', 'array', 'max:20'],
+            'data.interests.*' => ['string', 'max:40'],
+        ];
+
+        foreach (self::LISTS as $list => $fields) {
+            $rules["data.$list"] = ['nullable', 'array', 'max:30'];
+            $rules["data.$list.*.id"] = ['required', 'string', 'max:40'];
+            foreach ($fields as $field => $rule) {
+                $rules["data.$list.*.$field"] = $rule;
+            }
+        }
+
+        return $rules;
+    }
+
+    private function ensure(User $user): Profile
+    {
+        return Profile::firstOrCreate(
+            ['user_id' => $user->id],
+            [
+                'slug' => $this->makeSlug($user->name),
+                'is_public' => true,
+                'data' => ['name' => $user->name],
+            ]
+        );
+    }
+
+    private function makeSlug(string $name): string
+    {
+        $base = Str::limit(Str::slug($name) ?: 'user', 40, '');
+        do {
+            $slug = $base . '-' . Str::lower(Str::random(6));
+        } while (Profile::where('slug', $slug)->exists());
+
+        return $slug;
+    }
+
+    private function present(Profile $p): array
+    {
+        return [
+            'slug' => $p->slug,
+            'is_public' => $p->is_public,
+            'data' => $p->data ?? [],
+            'avatar' => $p->avatar,
+        ];
+    }
+}
+
+
+----- FILE: jobs-backend/app/Models/Profile.php -----
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+
+class Profile extends Model
+{
+    protected $fillable = ['user_id', 'slug', 'is_public', 'data', 'avatar'];
+
+    protected function casts(): array
+    {
+        return [
+            'data' => 'array',
+            'is_public' => 'boolean',
+        ];
+    }
+
+    public function user(): BelongsTo
+    {
+        return $this->belongsTo(User::class);
+    }
+}
+
+
+----- FILE: jobs-backend/database/migrations/2026_11_28_120000_create_profiles_table.php -----
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::create('profiles', function (Blueprint $table) {
+            $table->id();
+            $table->foreignId('user_id')->unique()->constrained()->cascadeOnDelete();
+            $table->string('slug')->unique();
+            $table->boolean('is_public')->default(true);
+            $table->json('data')->nullable();
+            $table->longText('avatar')->nullable(); // 512x512 JPEG/PNG/WEBP as a data URL
+            $table->timestamps();
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('profiles');
+    }
+};
+
+
+----- FILE: jobs-backend/routes/profile_api.php -----
+<?php
+
+use App\Http\Controllers\ProfileController;
+use Illuminate\Support\Facades\Route;
+
+// Loaded from routes/api.php (so every URL here starts with /api).
+Route::prefix('profile')->group(function () {
+    Route::get('/public/{slug}', [ProfileController::class, 'publicShow'])->middleware('throttle:60,1');
+
+    Route::middleware('auth:sanctum')->group(function () {
+        Route::get('/', [ProfileController::class, 'show']);
+        Route::put('/', [ProfileController::class, 'update'])->middleware('throttle:60,1');
+        Route::put('/avatar', [ProfileController::class, 'avatar'])->middleware('throttle:20,1');
+    });
+});
+
+
+----- FILE: jobs-backend/routes/api.php -----
+<?php
+
+use App\Http\Controllers\AuthController;
+use App\Http\Controllers\ChatController;
+use App\Http\Controllers\JobController;
+use Illuminate\Support\Facades\Route;
+use App\Http\Controllers\PasswordResetController;
+
+
+
+Route::get('/stats', [JobController::class, 'stats']);
+Route::get('/jobs', [JobController::class, 'index']);
+Route::get('/suggest', [JobController::class, 'suggest']);
+Route::post('/chat', [ChatController::class, 'message'])->middleware('throttle:600,1');
+Route::post('/chat/stream', [ChatController::class, 'stream'])->middleware('throttle:600,1');
+
+Route::prefix('auth')->group(function () {
+    Route::post('/register', [AuthController::class, 'register'])->middleware('throttle:10,1');
+    Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:20,1');
+
+    Route::middleware('auth:sanctum')->group(function () {
+        Route::get('/me', [AuthController::class, 'me']);
+        Route::post('/logout', [AuthController::class, 'logout']);
+        Route::put('/password', [AuthController::class, 'updatePassword']);
+    });
+});
+
+Route::prefix('auth')->middleware('throttle:5,1')->group(function () {
+    Route::post('/forgot-password', [PasswordResetController::class, 'forgot']);
+    Route::post('/reset-password', [PasswordResetController::class, 'reset']);
+});
+
+Route::post('/forgot-password', [\App\Http\Controllers\AuthController::class, 'forgotPassword'])->middleware('throttle:10,1');
+Route::post('/reset-password', [\App\Http\Controllers\AuthController::class, 'resetPassword'])->middleware('throttle:10,1');
+Route::post('/update-password', [\App\Http\Controllers\AuthController::class, 'updatePassword'])->middleware('auth:sanctum');
+
+require __DIR__ . '/chat.php';
+
+// --- profile: photo, personal details, CV and CV auto-fill ---------------------------------
+Route::prefix('profile')->middleware('auth:sanctum')->group(function () {
+    Route::get('/', [\App\Http\Controllers\ProfileController::class, 'show']);
+    Route::put('/', [\App\Http\Controllers\ProfileController::class, 'update'])->middleware('throttle:30,1');
+    Route::get('/national-number', [\App\Http\Controllers\ProfileController::class, 'nationalNumber'])->middleware('throttle:10,1');
+    Route::get('/photo', [\App\Http\Controllers\ProfileController::class, 'photo']);
+    Route::post('/photo', [\App\Http\Controllers\ProfileController::class, 'uploadPhoto'])->middleware('throttle:20,1');
+    Route::delete('/photo', [\App\Http\Controllers\ProfileController::class, 'deletePhoto']);
+    Route::get('/cv', [\App\Http\Controllers\ProfileController::class, 'downloadCv']);
+    Route::post('/cv', [\App\Http\Controllers\ProfileController::class, 'uploadCv'])->middleware('throttle:10,1');
+    Route::post('/cv/autofill', [\App\Http\Controllers\ProfileController::class, 'autofill'])->middleware('throttle:20,1');
+    Route::delete('/cv', [\App\Http\Controllers\ProfileController::class, 'deleteCv']);
+});
+
+require __DIR__ . '/profile_api.php';

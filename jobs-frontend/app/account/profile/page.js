@@ -1,6 +1,6 @@
 import { redirect } from 'next/navigation';
 import { getUser } from '../../../lib/auth';
-import { getProfile } from '../../../lib/profile';
+import { getProfile } from '../../../lib/account-profile';
 import ProfileEditor from '../../../components/profile/ProfileEditor';
 
 export const metadata = { title: 'Edit profile', robots: { index: false, follow: false } };

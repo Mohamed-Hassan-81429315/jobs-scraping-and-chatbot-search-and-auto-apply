@@ -24,7 +24,6 @@ export default function ResetOtpForm({ email, initialCode = '' }) {
       document.getElementById('password')?.focus();
     };
     const m = /(?:^#|&)code=(\d{6})(?:&|$)/.exec(window.location.hash);
-    if (m) window.history.replaceState(null, '', window.location.pathname + window.location.search);
     const stashed = m ? '' : takeStashedCode(email);
 
     const stop = listenForCode(email, fill); // this tab is the original and a new tab sent a code
@@ -53,7 +52,6 @@ export default function ResetOtpForm({ email, initialCode = '' }) {
     return (
       <div className="auth-form" role="status">
         <p className="alert ok">Your code was sent to the tab you started in. Continue there, and close this one.</p>
-        <button type="button" className="auth-submit" onClick={() => window.close()}>Close this tab</button>
       </div>
     );
   }

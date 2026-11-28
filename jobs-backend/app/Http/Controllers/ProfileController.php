@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Profile;
 use App\Models\User;
 use Carbon\Carbon;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
@@ -60,6 +61,7 @@ class ProfileController extends Controller
     public function update(Request $request): JsonResponse
     {
         $v = $request->validate($this->rules());
+        $this->assertSane($v['data']);
 
         $profile = $this->ensure($request->user());
         $profile->data = $v['data'];
@@ -123,6 +125,48 @@ class ProfileController extends Controller
 
     // ---------------------------------------------------------------
 
+    /** Cross-field checks that single-field rules cannot express. */
+    private function assertSane(array $data): void
+    {
+        $errors = [];
+
+        foreach (($data['experience'] ?? []) as $i => $job) {
+            $from = $job['from'] ?? null;
+            $to = $job['to'] ?? null;
+            if ($from && $to && empty($job['current']) && strcmp($to, $from) < 0) {
+                $errors["data.experience.$i.to"] = ['End date must be after the start date.'];
+            }
+        }
+
+        foreach (($data['education'] ?? []) as $i => $ed) {
+            if (!empty($ed['from']) && !empty($ed['to']) && (int) $ed['to'] < (int) $ed['from']) {
+                $errors["data.education.$i.to"] = ['Graduation year must be after the start year.'];
+            }
+        }
+
+        foreach (($data['links'] ?? []) as $i => $link) {
+            $type = $link['type'] ?? '';
+            $value = trim((string) ($link['value'] ?? ''));
+            if ($type === 'email') {
+                $valid = filter_var($value, FILTER_VALIDATE_EMAIL) !== false;
+            } elseif ($type === 'phone') {
+                $valid = strlen(preg_replace('/[^\d+]/', '', $value)) >= 6;
+            } else {
+                // only http(s) or scheme-less (example.com, host:3000); never javascript:, data:, etc.
+                $valid = !preg_match('/^[a-z][a-z0-9+.-]*:/i', $value)
+                    || preg_match('#^https?://#i', $value)
+                    || preg_match('/^[a-z0-9.-]+:\d+/i', $value);
+            }
+            if (!$valid) {
+                $errors["data.links.$i.value"] = ['Invalid link.'];
+            }
+        }
+
+        if ($errors) {
+            throw ValidationException::withMessages($errors);
+        }
+    }
+
     private function rules(): array
     {
         $rules = [
@@ -164,14 +208,22 @@ class ProfileController extends Controller
 
     private function ensure(User $user): Profile
     {
-        return Profile::firstOrCreate(
-            ['user_id' => $user->id],
-            [
+        $existing = Profile::where('user_id', $user->id)->first();
+        if ($existing) {
+            return $existing;
+        }
+
+        try {
+            return Profile::create([
+                'user_id' => $user->id,
                 'slug' => $this->makeSlug($user->name),
-                'is_public' => true,
+                'is_public' => false, // private until the owner turns sharing on
                 'data' => ['name' => $user->name],
-            ]
-        );
+            ]);
+        } catch (UniqueConstraintViolationException $e) {
+            // two requests created it at once: use the one that won
+            return Profile::where('user_id', $user->id)->first() ?? throw $e;
+        }
     }
 
     private function makeSlug(string $name): string

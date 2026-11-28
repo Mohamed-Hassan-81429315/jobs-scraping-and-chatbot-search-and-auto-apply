@@ -25,6 +25,7 @@ export default async function UserMenu() {
       <div className="usermenu-panel">
         <p className="who">{user.email}</p>
         <Link href="/profile" prefetch={false}>My profile</Link>
+        <Link href="/account/profile" prefetch={false}>Photo, CV &amp; ID</Link>
         <Link href="/account/password" prefetch={false}>Change password</Link>
         <form action={logoutAction}>
           <button type="submit">Log out</button>

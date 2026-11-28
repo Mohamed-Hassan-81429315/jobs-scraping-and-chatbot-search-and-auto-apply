@@ -52,7 +52,7 @@ const THEME_INIT = `(function(){try{var t=localStorage.getItem('theme');if(t!=='
 
 export default function RootLayout({ children }) {
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang="en" data-scroll-behavior="smooth" suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT }} />
       </head>
