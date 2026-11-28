@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { getUser } from '../lib/auth';
+import { api, getToken, getUser } from '../lib/auth';
 import { logoutAction } from '../app/auth/actions';
 
 export default async function UserMenu() {
@@ -16,10 +16,33 @@ export default async function UserMenu() {
 
   const initial = (user.name || user.email || '?').trim().charAt(0).toUpperCase();
 
+  // Photo uploaded on /account/profile wins; otherwise the photo saved on /profile.
+  let photoSrc = null;
+  try {
+    const token = await getToken();
+    if (token) {
+      const [acc, shared] = await Promise.all([
+        api('/account-profile', { token }),
+        api('/profile', { token }),
+      ]);
+      const a = acc.ok ? acc.data?.profile : null;
+      const sp = shared.ok ? shared.data?.profile : null;
+      if (a?.has_photo) photoSrc = `/profile-api/account-profile/photo?v=${a.photo_version ?? 0}`;
+      else if (sp?.avatar) photoSrc = `/profile-avatar?v=${sp.avatar.length}`;
+    }
+  } catch {
+    photoSrc = null;
+  }
+
   return (
     <details className="usermenu">
       <summary aria-label="Account menu">
-        <span className="avatar" aria-hidden="true">{initial}</span>
+        {photoSrc ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img className="avatar" src={photoSrc} alt="" style={{ objectFit: 'cover', borderRadius: '50%' }} />
+        ) : (
+          <span className="avatar" aria-hidden="true">{initial}</span>
+        )}
         <span className="uname">{user.name}</span>
       </summary>
       <div className="usermenu-panel">

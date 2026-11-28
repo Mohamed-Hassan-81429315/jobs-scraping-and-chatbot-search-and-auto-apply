@@ -21,7 +21,8 @@ Route::prefix('auth')->group(function () {
     Route::middleware('auth:sanctum')->group(function () {
         Route::get('/me', [AuthController::class, 'me']);
         Route::post('/logout', [AuthController::class, 'logout']);
-        Route::put('/password', [AuthController::class, 'updatePassword']);
+        // disabled: password changes now need an email code (routes/password_change.php)
+        // Route::put('/password', [AuthController::class, 'updatePassword']);
     });
 });
 
@@ -32,7 +33,8 @@ Route::prefix('auth')->middleware('throttle:5,1')->group(function () {
 
 Route::post('/forgot-password', [\App\Http\Controllers\AuthController::class, 'forgotPassword'])->middleware('throttle:10,1');
 Route::post('/reset-password', [\App\Http\Controllers\AuthController::class, 'resetPassword'])->middleware('throttle:10,1');
-Route::post('/update-password', [\App\Http\Controllers\AuthController::class, 'updatePassword'])->middleware('auth:sanctum');
+// disabled: password changes now need an email code (routes/password_change.php)
+// Route::post('/update-password', [\App\Http\Controllers\AuthController::class, 'updatePassword'])->middleware('auth:sanctum');
 
 require __DIR__ . '/chat.php';
 

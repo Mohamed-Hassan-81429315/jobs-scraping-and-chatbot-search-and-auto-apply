@@ -4,7 +4,7 @@ import { getToken, SESSION_COOKIE } from '../../../lib/auth';
 const API = process.env.API_INTERNAL_URL || 'http://127.0.0.1:8000/api';
 const MAX_BODY = 6 * 1024 * 1024;
 // Only the profile endpoints are reachable through this proxy.
-const ALLOWED = /^profile(\/(photo|cv|cv\/autofill|national-number))?$/;
+const ALLOWED = /^(account-)?profile(\/(photo|cv|cv\/autofill|national-number))?$/;
 
 /**
  * Browser code calls /profile-api/profile/...; this adds the Bearer token from the httpOnly
