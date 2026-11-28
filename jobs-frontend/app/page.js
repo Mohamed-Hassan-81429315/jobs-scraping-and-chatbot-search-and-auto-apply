@@ -12,6 +12,7 @@ import JobCard from '../components/JobCard';
 import Pagination from '../components/Pagination';
 import { getUser } from '../lib/auth';
 import LoginView from '../components/auth/LoginView';
+import { getT } from '../lib/i18n/server';
 
 const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000';
 
@@ -63,6 +64,7 @@ export default async function Home({ searchParams }) {
 
   // Login is the front door: guests get the login screen, logged-in users get the job search.
   if (!(await getUser())) return <LoginView params={sp} />;
+  const t = await getT();
 
   const p = normalize(sp);
 
@@ -128,18 +130,18 @@ export default async function Home({ searchParams }) {
       />
 
       <section className="hero wrap" aria-labelledby="page-title">
-        <p className="eyebrow">Job search engine</p>
+        <p className="eyebrow">{t('Job search engine')}</p>
         <h1 id="page-title">
-          {filtered ? headline(p) : <>Find your next role. <em>Every platform, one search.</em></>}
+          {filtered ? headline(p) : <>{t('Find your next role.')} <em>{t('Every platform, one search.')}</em></>}
         </h1>
         <p className="sub">
-          Search openings collected from many job platforms, filter them like a pro, and apply on the original site.
+          {t('Search openings collected from many job platforms, filter them like a pro, and apply on the original site.')}
         </p>
 
         <SearchPanel params={p} />
 
-        <ul className="trending" aria-label="Popular searches">
-          <li><span>Trending:</span></li>
+        <ul className="trending" aria-label={t('Popular searches')}>
+          <li><span>{t('Trending:')}</span></li>
           {TRENDING.slice(0, 6).map((t) => (
             <li key={t}>
               <Link href={buildHref({}, { q: t })} prefetch={false}>{t}</Link>
@@ -148,16 +150,16 @@ export default async function Home({ searchParams }) {
         </ul>
 
         {stats && (
-          <ul className="stats" aria-label="Database statistics">
-            <li><strong>{stats.total_jobs.toLocaleString('en-US')}</strong><span>jobs</span></li>
-            <li><strong>{stats.total_companies.toLocaleString('en-US')}</strong><span>companies</span></li>
-            <li><strong>{stats.by_source.length}</strong><span>platforms</span></li>
+          <ul className="stats" aria-label={t('Database statistics')}>
+            <li><strong>{stats.total_jobs.toLocaleString('en-US')}</strong><span>{t('jobs')}</span></li>
+            <li><strong>{stats.total_companies.toLocaleString('en-US')}</strong><span>{t('companies')}</span></li>
+            <li><strong>{stats.by_source.length}</strong><span>{t('platforms')}</span></li>
           </ul>
         )}
       </section>
 
       <section className="platforms wrap" aria-labelledby="platforms-title">
-        <h2 id="platforms-title">Platforms we search</h2>
+        <h2 id="platforms-title">{t('Platforms we search')}</h2>
         <ul>
           {PLATFORMS.map((pl) => {
             const n = counts[pl.key] || 0;
@@ -168,7 +170,7 @@ export default async function Home({ searchParams }) {
                     {pl.label} <em>{n.toLocaleString('en-US')}</em>
                   </Link>
                 ) : (
-                  <span className="plat off" title="No jobs collected yet">{pl.label}</span>
+                  <span className="plat off" title={t('No jobs collected yet')}>{pl.label}</span>
                 )}
               </li>
             );
@@ -184,10 +186,10 @@ export default async function Home({ searchParams }) {
         <section className="results-main" aria-labelledby="results-title">
           <div className="results-head">
             <h2 id="results-title">
-              {failed ? 'Jobs' : `${total.toLocaleString('en-US')} ${total === 1 ? 'job' : 'jobs'} found`}
+              {failed ? t('Jobs') : t(total === 1 ? '{n} job found' : '{n} jobs found', { n: total.toLocaleString('en-US') })}
             </h2>
             {!failed && total > 0 && (
-              <nav className="sort" aria-label="Sort results">
+              <nav className="sort" aria-label={t('Sort results')}>
                 {p.q && (
                   <Link
                     href={buildHref(p, { sort: 'relevance' })}
@@ -195,7 +197,7 @@ export default async function Home({ searchParams }) {
                     prefetch={false}
                     scroll={false}
                   >
-                    Best match
+                    {t('Best match')}
                   </Link>
                 )}
                 <Link
@@ -204,7 +206,7 @@ export default async function Home({ searchParams }) {
                   prefetch={false}
                   scroll={false}
                 >
-                  Newest
+                  {t('Newest')}
                 </Link>
               </nav>
             )}
@@ -214,22 +216,22 @@ export default async function Home({ searchParams }) {
 
           {failed && (
             <div className="empty" role="alert">
-              <h3>We couldn’t load jobs right now</h3>
-              <p>The search service isn’t responding. Please try again in a moment.</p>
-              <Link className="btn-link" href={buildHref(p, {})} prefetch={false}>Try again</Link>
+              <h3>{t('We couldn’t load jobs right now')}</h3>
+              <p>{t('The search service isn’t responding. Please try again in a moment.')}</p>
+              <Link className="btn-link" href={buildHref(p, {})} prefetch={false}>{t('Try again')}</Link>
             </div>
           )}
 
           {!failed && total === 0 && (
             <div className="empty">
-              <h3>No jobs match your search</h3>
-              <p>Try fewer words, check the spelling, or remove a filter.</p>
+              <h3>{t('No jobs match your search')}</h3>
+              <p>{t('Try fewer words, check the spelling, or remove a filter.')}</p>
               <ul className="trending">
                 {TRENDING.slice(0, 5).map((t) => (
                   <li key={t}><Link href={buildHref({}, { q: t })} prefetch={false}>{t}</Link></li>
                 ))}
               </ul>
-              <Link className="btn-link" href="/" prefetch={false}>Clear all filters</Link>
+              <Link className="btn-link" href="/" prefetch={false}>{t('Clear all filters')}</Link>
             </div>
           )}
 

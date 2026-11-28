@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from 'react';
+import { useT } from '../../lib/i18n/client';
 
 const split = (t) => t.split(/[,\n;،]+/).map((s) => s.trim()).filter(Boolean);
 
@@ -18,6 +19,7 @@ const CSS = `
 
 export default function SkillChips({ value, onChange, error }) {
   const [draft, setDraft] = useState('');
+  const t = useT();
   const list = split(value || '');
 
   function commit(raw) {
@@ -48,12 +50,12 @@ export default function SkillChips({ value, onChange, error }) {
   return (
     <div className="fld">
       <style dangerouslySetInnerHTML={{ __html: CSS }} />
-      <label htmlFor="skill-draft">Skills</label>
+      <label htmlFor="skill-draft">{t('Skills')}</label>
       <div className="sk-box" aria-live="polite">
         {list.map((s, i) => (
           <span className="sk-chip" key={s.toLowerCase()} dir="auto" style={{ '--d': `${Math.min(i, 12) * 45}ms` }}>
             {s}
-            <button type="button" className="sk-x" onClick={() => remove(i)} aria-label={`Remove ${s}`}>
+            <button type="button" className="sk-x" onClick={() => remove(i)} aria-label={t('Remove {name}', { name: s })}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <circle cx="12" cy="12" r="8.5" /><path d="M8.5 12.3l2.4 2.4 4.6-5" />
               </svg>
@@ -63,11 +65,11 @@ export default function SkillChips({ value, onChange, error }) {
         ))}
       </div>
       <input
-        id="skill-draft" value={draft} maxLength={40} placeholder="Type a skill and press Enter"
+        id="skill-draft" value={draft} maxLength={40} placeholder={t('Type a skill and press Enter')}
         onChange={(e) => setDraft(e.target.value)} onKeyDown={onKeyDown} onBlur={() => commit(draft)}
         aria-invalid={error ? 'true' : undefined}
       />
-      {error ? <p className="err">{error}</p> : <p className="hint">Press Enter or comma to add. Click the check on a skill to remove it.</p>}
+      {error ? <p className="err">{error}</p> : <p className="hint">{t('Press Enter or comma to add. Click the check on a skill to remove it.')}</p>}
     </div>
   );
 }

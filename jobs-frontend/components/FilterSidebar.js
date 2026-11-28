@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { buildHref } from '../lib/params';
 import { platformLabel } from '../lib/platforms';
+import { getT } from '../lib/i18n/server';
 
 function Option({ href, label, count, selected, cap }) {
   return (
@@ -31,7 +32,8 @@ const POSTED = [
   ['30d', 'Past 30 days'],
 ];
 
-export default function FilterSidebar({ params, facets }) {
+export default async function FilterSidebar({ params, facets }) {
+  const t = await getT();
   const toggle = (key, value) => buildHref(params, { [key]: params[key] === value ? '' : value });
   const sources = withSelected(facets.sources, params.source);
   const locations = withSelected(facets.locations, params.location);
@@ -39,17 +41,17 @@ export default function FilterSidebar({ params, facets }) {
 
   return (
     <div className="filters">
-      <h2 className="sr">Filters</h2>
+      <h2 className="sr">{t('Filters')}</h2>
 
       <section aria-labelledby="f-date">
-        <h3 id="f-date">Date posted</h3>
+        <h3 id="f-date">{t('Date posted')}</h3>
         <ul>
-          <Option href={buildHref(params, { posted: '' })} label="Any time" selected={!params.posted} />
+          <Option href={buildHref(params, { posted: '' })} label={t('Any time')} selected={!params.posted} />
           {POSTED.map(([key, label]) => (
             <Option
               key={key}
               href={toggle('posted', key)}
-              label={label}
+              label={t(label)}
               count={facets.posted?.[key]}
               selected={params.posted === key}
             />
@@ -58,11 +60,11 @@ export default function FilterSidebar({ params, facets }) {
       </section>
 
       <section aria-labelledby="f-type">
-        <h3 id="f-type">Work type</h3>
+        <h3 id="f-type">{t('Work type')}</h3>
         <ul>
           <Option
             href={buildHref(params, { remote: params.remote ? '' : '1' })}
-            label="Remote only"
+            label={t('Remote only')}
             count={facets.remote}
             selected={Boolean(params.remote)}
           />
@@ -71,7 +73,7 @@ export default function FilterSidebar({ params, facets }) {
 
       {sources.length > 0 && (
         <section aria-labelledby="f-source">
-          <h3 id="f-source">Platform</h3>
+          <h3 id="f-source">{t('Platform')}</h3>
           <ul>
             {sources.map((s) => (
               <Option key={s.key} href={toggle('source', s.key)} label={platformLabel(s.key)} count={s.count} selected={params.source === s.key} />
@@ -82,7 +84,7 @@ export default function FilterSidebar({ params, facets }) {
 
       {locations.length > 0 && (
         <section aria-labelledby="f-location">
-          <h3 id="f-location">Location</h3>
+          <h3 id="f-location">{t('Location')}</h3>
           <ul>
             {locations.map((l) => (
               <Option key={l.key} href={toggle('location', l.key)} label={l.key} count={l.count} selected={params.location === l.key} />
@@ -93,7 +95,7 @@ export default function FilterSidebar({ params, facets }) {
 
       {companies.length > 0 && (
         <section aria-labelledby="f-company">
-          <h3 id="f-company">Company</h3>
+          <h3 id="f-company">{t('Company')}</h3>
           <ul>
             {companies.map((c) => (
               <Option key={c.key} href={toggle('company', c.key)} label={c.key} count={c.count} selected={params.company === c.key} />

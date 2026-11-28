@@ -141,6 +141,10 @@ export function errorText(lang, code) {
 
 export function initialLang() {
   try {
+    const m = document.cookie.match(/(?:^|; )applyra_lang=(ar|en)/);
+    if (m) return m[1];
+  } catch {}
+  try {
     const saved = localStorage.getItem('hirelume:chat:lang');
     if (saved === 'ar' || saved === 'en') return saved;
   } catch {}

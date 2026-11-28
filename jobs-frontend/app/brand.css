@@ -9,8 +9,8 @@
     --btn-bg:#2EE6A6;--btn-fg:#0C1522;--danger:#FDA29B;--danger-bg:#3A1512;--ok:#6CE9A6;--ok-bg:#0E2A1D}
 }
 :focus-visible{outline:3px solid var(--focus);outline-offset:2px;border-radius:4px}
-.skip-link{position:absolute;left:-999px;top:8px;background:var(--ink);color:#fff;padding:8px 14px;border-radius:6px;z-index:50}
-.skip-link:focus{left:8px}
+.skip-link{position:absolute;inset-inline-start:-999px;top:8px;background:var(--ink);color:#fff;padding:8px 14px;border-radius:6px;z-index:50}
+.skip-link:focus{inset-inline-start:8px}
 
 /* brand */
 .brand{display:inline-flex;align-items:center;gap:10px;text-decoration:none;color:var(--text)}
@@ -41,8 +41,8 @@
 .auth__panel{background:var(--ink);color:#fff;padding:40px;display:flex;flex-direction:column;justify-content:space-between;gap:32px}
 .auth__pitch{font-family:var(--font-display),system-ui,sans-serif;font-size:clamp(1.6rem,2.6vw,2.3rem);line-height:1.15;letter-spacing:-.02em;margin:0 0 24px;max-width:18ch}
 .auth__points{list-style:none;margin:0;padding:0;display:grid;gap:12px;color:#C9D6E6}
-.auth__points li{padding-left:22px;position:relative}
-.auth__points li::before{content:"";position:absolute;left:0;top:.6em;width:8px;height:8px;border-radius:50%;background:var(--signal)}
+.auth__points li{padding-inline-start:22px;position:relative}
+.auth__points li::before{content:"";position:absolute;inset-inline-start:0;top:.6em;width:8px;height:8px;border-radius:50%;background:var(--signal)}
 .auth__fine{margin:0;color:#8FA3BC;font-size:.85rem}
 .auth__main{display:flex;align-items:center;justify-content:center;padding:32px 20px}
 .auth__card{width:100%;max-width:420px}
@@ -57,7 +57,7 @@
 .field input:hover{border-color:var(--muted)}
 .field input[aria-invalid="true"]{border-color:var(--danger)}
 .field__control{position:relative}
-.field__control input{padding-right:70px}
+.field__control input{padding-inline-end:70px}
 .field__toggle{position:absolute;right:6px;top:50%;transform:translateY(-50%);background:none;border:0;color:var(--link);font:inherit;font-weight:600;font-size:.9rem;cursor:pointer;padding:8px 10px}
 .field__error{color:var(--danger);margin:6px 0 0;font-size:.9rem}
 .form__aside{margin:-4px 0 0;font-size:.95rem}

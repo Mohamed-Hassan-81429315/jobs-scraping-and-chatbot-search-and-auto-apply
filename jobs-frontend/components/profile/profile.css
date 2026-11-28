@@ -185,7 +185,7 @@
 .pf-copy { display: flex; gap: 6px; }
 .pf-copy input {
   flex: 1; min-width: 0; padding: 9px 10px; border-radius: 10px; border: 1px solid var(--line);
-  background: var(--pf-soft); color: var(--text); font: inherit; font-size: .8rem; text-align: left;
+  background: var(--pf-soft); color: var(--text); font: inherit; font-size: .8rem; text-align: start;
 }
 .pf-copy-btn {
   display: inline-flex; align-items: center; gap: 6px; padding: 0 12px; border-radius: 10px; border: 0;

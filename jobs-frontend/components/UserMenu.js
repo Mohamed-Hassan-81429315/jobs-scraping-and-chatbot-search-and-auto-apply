@@ -1,15 +1,17 @@
 import Link from 'next/link';
 import { api, getToken, getUser } from '../lib/auth';
 import { logoutAction } from '../app/auth/actions';
+import { getT } from '../lib/i18n/server';
 
 export default async function UserMenu() {
   const user = await getUser();
+  const t = await getT();
 
   if (!user) {
     return (
       <div className="header-right">
-        <Link href="/login" className="btn-ghost" prefetch={false}>Log in</Link>
-        <Link href="/register" className="btn-solid" prefetch={false}>Sign up</Link>
+        <Link href="/login" className="btn-ghost" prefetch={false}>{t('Log in')}</Link>
+        <Link href="/register" className="btn-solid" prefetch={false}>{t('Sign up')}</Link>
       </div>
     );
   }
@@ -36,7 +38,7 @@ export default async function UserMenu() {
 
   return (
     <details className="usermenu">
-      <summary aria-label="Account menu">
+      <summary aria-label={t('Account menu')}>
         {photoSrc ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img className="avatar" src={photoSrc} alt="" style={{ objectFit: 'cover', borderRadius: '50%' }} />
@@ -47,11 +49,11 @@ export default async function UserMenu() {
       </summary>
       <div className="usermenu-panel">
         <p className="who">{user.email}</p>
-        <Link href="/profile" prefetch={false}>My profile</Link>
-        <Link href="/account/profile" prefetch={false}>Photo, CV &amp; ID</Link>
-        <Link href="/account/password" prefetch={false}>Change password</Link>
+        <Link href="/profile" prefetch={false}>{t('My profile')}</Link>
+        <Link href="/account/profile" prefetch={false}>{t('Photo, CV & ID')}</Link>
+        <Link href="/account/password" prefetch={false}>{t('Change password')}</Link>
         <form action={logoutAction}>
-          <button type="submit">Log out</button>
+          <button type="submit">{t('Log out')}</button>
         </form>
       </div>
     </details>

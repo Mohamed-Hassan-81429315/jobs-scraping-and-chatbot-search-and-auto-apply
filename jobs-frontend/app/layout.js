@@ -1,14 +1,20 @@
 import './globals.css';
 import './theme.css';
+import './i18n.css';
 import Link from 'next/link';
-import { Inter, Space_Grotesk } from 'next/font/google';
+import { Inter, Space_Grotesk, Cairo } from 'next/font/google';
 import { BRAND } from '../lib/brand';
 import { LogoMark } from '../components/Logo';
 import UserMenu from '../components/UserMenu';
 import ThemeToggle from '../components/ThemeToggle';
+import LanguageToggle from '../components/LanguageToggle';
+import { I18nProvider } from '../lib/i18n/client';
+import { getLocale, getT, dirOf } from '../lib/i18n/server';
+import ar from '../lib/i18n/ar';
 
 const body = Inter({ subsets: ['latin'], variable: '--font-body', display: 'swap' });
 const display = Space_Grotesk({ subsets: ['latin'], variable: '--font-display', display: 'swap' });
+const arabic = Cairo({ subsets: ['arabic', 'latin'], variable: '--font-ar', display: 'swap' });
 
 const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000';
 const DEFAULT_TITLE = `${BRAND.name}: ${BRAND.tagline} Search jobs from every platform`;
@@ -50,43 +56,48 @@ const organization = {
 // Saved choice wins; otherwise follow the operating system.
 const THEME_INIT = `(function(){try{var t=localStorage.getItem('theme');if(t!=='light'&&t!=='dark'){t=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark'}var r=document.documentElement;r.dataset.theme=t;r.style.colorScheme=t}catch(e){document.documentElement.dataset.theme='dark'}})();`;
 
-export default function RootLayout({ children }) {
+export default async function RootLayout({ children }) {
+  const locale = await getLocale();
+  const t = await getT();
+
   return (
-    <html lang="en" data-scroll-behavior="smooth" suppressHydrationWarning>
+    <html lang={locale} dir={dirOf(locale)} data-scroll-behavior="smooth" suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT }} />
       </head>
-      <body className={`${body.variable} ${display.variable}`}>
-        <script
-          type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(organization).replace(/</g, '\\u003c') }}
-        />
-        <a className="skip" href="#main">Skip to content</a>
-        <header className="site-header">
-          <div className="wrap">
-            <Link href="/" className="brand" aria-label={`${BRAND.name} home`}>
-              <span className="brand-mark"><LogoMark /></span>
-              <span>{BRAND.parts[0]}<b>{BRAND.parts[1]}</b></span>
-            </Link>
-            <nav className="nav" aria-label="Main">
-              <Link href="/?remote=1" prefetch={false}>Remote jobs</Link>
-              <Link href="/?posted=24h" prefetch={false}>New today</Link>
-            </nav>
-            <div className="header-actions">
-              <ThemeToggle />
-              <UserMenu />
+      <body className={`${body.variable} ${display.variable} ${arabic.variable}`}>
+        <I18nProvider locale={locale} messages={ar}>
+          <script
+            type="application/ld+json"
+            dangerouslySetInnerHTML={{ __html: JSON.stringify(organization).replace(/</g, '\\u003c') }}
+          />
+          <a className="skip" href="#main">{t('Skip to content')}</a>
+          <header className="site-header">
+            <div className="wrap">
+              <Link href="/" className="brand" aria-label={t('{name} home', { name: BRAND.name })}>
+                <span className="brand-mark"><LogoMark /></span>
+                <span>{BRAND.parts[0]}<b>{BRAND.parts[1]}</b></span>
+              </Link>
+              <nav className="nav" aria-label={t('Main')}>
+                <Link href="/?remote=1" prefetch={false}>{t('Remote jobs')}</Link>
+                <Link href="/?posted=24h" prefetch={false}>{t('New today')}</Link>
+              </nav>
+              <div className="header-actions">
+                <LanguageToggle />
+                <ThemeToggle />
+                <UserMenu />
+              </div>
             </div>
-          </div>
-        </header>
-        {children}
-        <footer className="site-footer">
-          <div className="wrap">
-            <p>
-              © {new Date().getFullYear()} {BRAND.name}. Listings are collected from public sources and licensed
-              data providers; you apply on the original site.
-            </p>
-          </div>
-        </footer>
+          </header>
+          {children}
+          <footer className="site-footer">
+            <div className="wrap">
+              <p>
+                © {new Date().getFullYear()} {BRAND.name}. {t('Listings are collected from public sources and licensed data providers; you apply on the original site.')}
+              </p>
+            </div>
+          </footer>
+        </I18nProvider>
       </body>
     </html>
   );

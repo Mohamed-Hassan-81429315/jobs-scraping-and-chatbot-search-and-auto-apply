@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from 'react';
+import { useT } from '../lib/i18n/client';
 
 const KEY = 'theme';
 
@@ -14,6 +15,7 @@ function apply(theme) {
 
 export default function ThemeToggle() {
   const [theme, setTheme] = useState(null); // null until mounted (avoids hydration mismatch)
+  const t = useT();
 
   useEffect(() => {
     setTheme(document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
@@ -73,7 +75,7 @@ export default function ThemeToggle() {
   }
 
   const isDark = theme === 'dark';
-  const label = theme === null ? 'Toggle theme' : isDark ? 'Switch to light mode' : 'Switch to dark mode';
+  const label = theme === null ? t('Toggle theme') : isDark ? t('Switch to light mode') : t('Switch to dark mode');
 
   return (
     <button

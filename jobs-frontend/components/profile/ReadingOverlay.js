@@ -1,5 +1,7 @@
 "use client";
 
+import { useT } from '../../lib/i18n/client';
+
 const STEPS = [
   'Opening your document',
   'Reading text and layout',
@@ -39,6 +41,7 @@ const CSS = `
 `;
 
 export default function ReadingOverlay({ open, step, file, phase }) {
+  const t = useT();
   return (
     <>
       <style dangerouslySetInnerHTML={{ __html: CSS }} />
@@ -49,12 +52,12 @@ export default function ReadingOverlay({ open, step, file, phase }) {
               {Array.from({ length: 8 }, (_, i) => <i key={i} />)}
               <div className="ax-beam" />
             </div>
-            <h3 id="ax-title">{phase === 'done' ? 'Your CV has been read' : 'Reading your CV'}</h3>
+            <h3 id="ax-title">{phase === 'done' ? t('Your CV has been read') : t('Reading your CV')}</h3>
             <p>{file}</p>
             <div className="ax-bar"><div style={{ width: `${Math.min(100, (step / STEPS.length) * 100)}%` }} /></div>
             <ul className="ax-steps" aria-live="polite">
               {STEPS.map((label, i) => (
-                <li key={label} className={i < step ? 'done' : i === step ? 'run' : ''}>{label}</li>
+                <li key={label} className={i < step ? 'done' : i === step ? 'run' : ''}>{t(label)}</li>
               ))}
             </ul>
           </div>
@@ -66,6 +69,7 @@ export default function ReadingOverlay({ open, step, file, phase }) {
 
 /** Extra things found in the CV that the profile form has no field for yet. */
 export function FoundCard({ found }) {
+  const t = useT();
   const rows = [
     ['Email', found.email ? [found.email] : []],
     ['Experience', found.experience],
@@ -76,11 +80,11 @@ export function FoundCard({ found }) {
   if (!rows.length) return null;
   return (
     <section className="pf-card ax-found" aria-labelledby="ax-found-h">
-      <h2 id="ax-found-h">Also found in your CV</h2>
-      <p className="hint">These are not saved to your profile yet. Copy what you need.</p>
+      <h2 id="ax-found-h">{t('Also found in your CV')}</h2>
+      <p className="hint">{t('These are not saved to your profile yet. Copy what you need.')}</p>
       {rows.map(([title, items]) => (
         <div key={title}>
-          <h4>{title}</h4>
+          <h4>{t(title)}</h4>
           <ul>{items.map((x, i) => <li key={i}>{x}</li>)}</ul>
         </div>
       ))}
