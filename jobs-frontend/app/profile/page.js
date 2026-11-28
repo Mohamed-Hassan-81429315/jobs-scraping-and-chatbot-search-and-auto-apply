@@ -11,6 +11,10 @@ export const metadata = {
   alternates: { canonical: '/profile' },
 };
 
+// Same photo the header menu shows (field name differs between projects, so try the usual ones).
+const PHOTO_KEYS = ['avatar_url', 'avatar', 'photo_url', 'photo', 'profile_photo_url', 'profile_photo', 'image', 'picture'];
+const userPhoto = (user) => PHOTO_KEYS.map((k) => user?.[k]).find((v) => typeof v === 'string' && v) || null;
+
 export default async function ProfilePage() {
   const user = await getUser();
   if (!user) redirect('/login?next=%2Fprofile');
@@ -20,10 +24,12 @@ export default async function ProfilePage() {
 
   if (res.status === 401) redirect('/login?next=%2Fprofile');
 
+  const profile = res.ok ? { ...res.data.profile, avatar: res.data.profile.avatar || userPhoto(user) } : null;
+
   return (
     <main id="main" className={`pf-page ${cairo.variable}`} dir="rtl" lang="ar">
-      {res.ok ? (
-        <ProfileView initial={res.data.profile} editable />
+      {profile ? (
+        <ProfileView initial={profile} editable />
       ) : (
         <div className="pf-card pf-error-card" role="alert">
           تعذر تحميل ملفك الشخصي الآن. تأكد أن الخادم يعمل ثم أعد تحميل الصفحة.

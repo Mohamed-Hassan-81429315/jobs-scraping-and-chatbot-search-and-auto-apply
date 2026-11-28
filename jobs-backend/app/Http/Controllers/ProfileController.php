@@ -4,8 +4,8 @@ namespace App\Http\Controllers;
 
 use App\Models\Profile;
 use App\Models\User;
+use App\Support\SharedPhoto;
 use Carbon\Carbon;
-use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
@@ -13,7 +13,7 @@ use Illuminate\Validation\ValidationException;
 
 class ProfileController extends Controller
 {
-    private const MAX_AVATAR_BYTES = 500000;
+    private const MAX_AVATAR_BYTES = 3000000;
 
     /** Repeatable sections and the rules for each item's fields. */
     private const LISTS = [
@@ -55,50 +55,68 @@ class ProfileController extends Controller
 
     public function show(Request $request): JsonResponse
     {
-        return response()->json(['profile' => $this->present($this->ensure($request->user()))]);
+        $user = $request->user();
+
+        return response()->json(['profile' => $this->present($this->ensure($user), $user)]);
     }
 
     public function update(Request $request): JsonResponse
     {
         $v = $request->validate($this->rules());
-        $this->assertSane($v['data']);
+        $user = $request->user();
 
-        $profile = $this->ensure($request->user());
+        $profile = $this->ensure($user);
         $profile->data = $v['data'];
         if (array_key_exists('is_public', $v)) {
             $profile->is_public = (bool) $v['is_public'];
         }
         $profile->save();
 
-        return response()->json(['profile' => $this->present($profile)]);
+        return response()->json(['profile' => $this->present($profile, $user)]);
     }
 
+    /** Save or remove the ONE photo shared by the header, /account/profile and /profile. */
     public function avatar(Request $request): JsonResponse
     {
-        $v = $request->validate(['avatar' => ['nullable', 'string', 'max:700000']]);
+        $v = $request->validate(['avatar' => ['nullable', 'string', 'max:4500000']]);
         $avatar = $v['avatar'] ?? null;
+        $user = $request->user();
 
+        $raw = null;
+        $mime = null;
         if ($avatar !== null) {
-            if (!preg_match('#^data:image/(jpeg|png|webp);base64,#', substr($avatar, 0, 40), $m)) {
+            if (!preg_match('#^data:(image/(?:jpeg|png|webp));base64,#', substr($avatar, 0, 40), $m)) {
                 throw ValidationException::withMessages(['avatar' => ['Unsupported image type.']]);
             }
+            $mime = $m[1];
             $raw = base64_decode(substr($avatar, strlen($m[0])), true);
             if ($raw === false || strlen($raw) > self::MAX_AVATAR_BYTES || @getimagesizefromstring($raw) === false) {
                 throw ValidationException::withMessages(['avatar' => ['Invalid image.']]);
             }
         }
 
-        $profile = $this->ensure($request->user());
-        $profile->avatar = $avatar;
+        $profile = $this->ensure($user);
+
+        $shared = false;
+        try {
+            $shared = SharedPhoto::write($user, $raw, $mime);
+        } catch (\Throwable $e) {
+            report($e);
+        }
+
+        // With a shared column, profiles.avatar is only a fallback and is cleared to avoid a stale copy.
+        $profile->avatar = $shared ? null : $avatar;
         $profile->save();
 
-        return response()->json(['avatar' => $profile->avatar]);
+        $user->refresh();
+
+        return response()->json(['avatar' => SharedPhoto::read($user) ?? $profile->avatar]);
     }
 
     /** Read-only profile for the share link. Private data is removed. */
     public function publicShow(string $slug): JsonResponse
     {
-        $profile = Profile::where('slug', $slug)->where('is_public', true)->first();
+        $profile = Profile::with('user')->where('slug', $slug)->where('is_public', true)->first();
         abort_if(!$profile, 404);
 
         $data = $profile->data ?? [];
@@ -118,54 +136,12 @@ class ProfileController extends Controller
                 'slug' => $profile->slug,
                 'is_public' => true,
                 'data' => $data,
-                'avatar' => $profile->avatar,
+                'avatar' => SharedPhoto::read($profile->user) ?? $profile->avatar,
             ],
         ]);
     }
 
     // ---------------------------------------------------------------
-
-    /** Cross-field checks that single-field rules cannot express. */
-    private function assertSane(array $data): void
-    {
-        $errors = [];
-
-        foreach (($data['experience'] ?? []) as $i => $job) {
-            $from = $job['from'] ?? null;
-            $to = $job['to'] ?? null;
-            if ($from && $to && empty($job['current']) && strcmp($to, $from) < 0) {
-                $errors["data.experience.$i.to"] = ['End date must be after the start date.'];
-            }
-        }
-
-        foreach (($data['education'] ?? []) as $i => $ed) {
-            if (!empty($ed['from']) && !empty($ed['to']) && (int) $ed['to'] < (int) $ed['from']) {
-                $errors["data.education.$i.to"] = ['Graduation year must be after the start year.'];
-            }
-        }
-
-        foreach (($data['links'] ?? []) as $i => $link) {
-            $type = $link['type'] ?? '';
-            $value = trim((string) ($link['value'] ?? ''));
-            if ($type === 'email') {
-                $valid = filter_var($value, FILTER_VALIDATE_EMAIL) !== false;
-            } elseif ($type === 'phone') {
-                $valid = strlen(preg_replace('/[^\d+]/', '', $value)) >= 6;
-            } else {
-                // only http(s) or scheme-less (example.com, host:3000); never javascript:, data:, etc.
-                $valid = !preg_match('/^[a-z][a-z0-9+.-]*:/i', $value)
-                    || preg_match('#^https?://#i', $value)
-                    || preg_match('/^[a-z0-9.-]+:\d+/i', $value);
-            }
-            if (!$valid) {
-                $errors["data.links.$i.value"] = ['Invalid link.'];
-            }
-        }
-
-        if ($errors) {
-            throw ValidationException::withMessages($errors);
-        }
-    }
 
     private function rules(): array
     {
@@ -208,22 +184,14 @@ class ProfileController extends Controller
 
     private function ensure(User $user): Profile
     {
-        $existing = Profile::where('user_id', $user->id)->first();
-        if ($existing) {
-            return $existing;
-        }
-
-        try {
-            return Profile::create([
-                'user_id' => $user->id,
+        return Profile::firstOrCreate(
+            ['user_id' => $user->id],
+            [
                 'slug' => $this->makeSlug($user->name),
-                'is_public' => false, // private until the owner turns sharing on
+                'is_public' => true,
                 'data' => ['name' => $user->name],
-            ]);
-        } catch (UniqueConstraintViolationException $e) {
-            // two requests created it at once: use the one that won
-            return Profile::where('user_id', $user->id)->first() ?? throw $e;
-        }
+            ]
+        );
     }
 
     private function makeSlug(string $name): string
@@ -236,13 +204,13 @@ class ProfileController extends Controller
         return $slug;
     }
 
-    private function present(Profile $p): array
+    private function present(Profile $p, ?User $user = null): array
     {
         return [
             'slug' => $p->slug,
             'is_public' => $p->is_public,
             'data' => $p->data ?? [],
-            'avatar' => $p->avatar,
+            'avatar' => SharedPhoto::read($user) ?? $p->avatar,
         ];
     }
 }

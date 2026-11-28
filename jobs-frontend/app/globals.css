@@ -503,3 +503,20 @@ a.cb-job:hover { border-color: rgba(94, 234, 212, .6); transform: translateY(-1p
   .pf-row { grid-template-columns: 180px 1fr; align-items: baseline; gap: 16px; }
   .pf-actions > * { flex: 0 1 auto; }
 }
+
+
+/* applyra logo */
+.brand .brand-mark,
+.brand-mark {
+  width: 36px !important;
+  height: 36px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: none !important;
+  box-shadow: none !important;
+  display: grid;
+  place-items: center;
+  color: inherit;
+}
+.brand-mark svg { display: block; width: 36px; height: 36px; }

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import Icon from './Icon';
 import ShareMenu from './ShareMenu';
 import { ItemEditor, PersonalEditor, HeaderEditor, LinksEditor, TagsEditor } from './Editors';
@@ -135,6 +136,7 @@ export default function ProfileView({ initial, editable = false }) {
   const [photoOpen, setPhotoOpen] = useState(false);
   const [toast, setToast] = useState(null);
   const timer = useRef(null);
+  const router = useRouter();
 
   useEffect(() => () => clearTimeout(timer.current), []);
 
@@ -181,6 +183,7 @@ export default function ProfileView({ initial, editable = false }) {
     if (!res.ok) throw new Error(res.error);
     setProfile((prev) => ({ ...prev, avatar: res.avatar }));
     flash(file ? 'تم تحديث الصورة الشخصية' : 'تم حذف الصورة الشخصية');
+    router.refresh(); // header menu + other pages read the same photo
   }
 
   /* personal card rows */
