@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Mail\PasswordChangeCodeMail;
 use App\Models\User;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\JsonResponse;
@@ -53,13 +54,7 @@ class PasswordChangeController extends Controller
         ], self::TTL);
 
         try {
-            $app = config('app.name', 'Applyra');
-            Mail::raw(
-                "Your password change code is {$code}\n\n"
-                . "It expires in 10 minutes. If you did not ask to change your password, ignore this email "
-                . "and consider changing your password.",
-                fn ($m) => $m->to($user->email)->subject("{$app}: your password change code")
-            );
+            Mail::to($user->email)->send(new PasswordChangeCodeMail((string) $user->name, $code, (int) (self::TTL / 60)));
         } catch (\Throwable $e) {
             Log::error('Password change email failed: ' . $e->getMessage());
             Cache::forget($key);

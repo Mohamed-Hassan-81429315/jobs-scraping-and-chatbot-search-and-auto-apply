@@ -3,12 +3,31 @@
 import { useState } from 'react';
 import './secret-field.css';
 
+// Layout lives here (inline) so no stylesheet can push the eye out of the middle:
+// input and button share ONE grid cell; the button is centred in it.
+const WRAP = { position: 'relative', display: 'grid', alignItems: 'center' };
+const INPUT = { gridArea: '1 / 1', width: '100%', boxSizing: 'border-box', margin: 0, paddingInlineEnd: 52 };
+const EYE = {
+  gridArea: '1 / 1',
+  justifySelf: 'end',
+  alignSelf: 'center',
+  position: 'static',
+  inset: 'auto',
+  transform: 'none',
+  margin: '0 8px',
+  width: 36,
+  height: 36,
+  padding: 0,
+  lineHeight: 0,
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  zIndex: 1,
+};
+
 /**
  * Masked input with an animated eye toggle (no "Show"/"Hide" text).
  * Use for passwords and for the National ID number.
- *
- *   <SecretField id="national_id" name="national_id" label="الرقم القومي"
- *                inputMode="numeric" digitsOnly maxLength={14} />
  */
 export default function SecretField({
   id,
@@ -33,7 +52,7 @@ export default function SecretField({
   return (
     <div className="fld">
       <label htmlFor={id}>{label}</label>
-      <div className="pw">
+      <div className="pw" style={WRAP}>
         <input
           id={id}
           name={name}
@@ -45,6 +64,7 @@ export default function SecretField({
           inputMode={inputMode}
           pattern={pattern}
           defaultValue={defaultValue}
+          style={INPUT}
           onInput={
             digitsOnly
               ? (e) => {
@@ -58,6 +78,7 @@ export default function SecretField({
         <button
           type="button"
           className={`eye${shown ? ' is-open' : ''}`}
+          style={EYE}
           onClick={() => setShown((v) => !v)}
           aria-pressed={shown}
           aria-label={shown ? hideLabel : showLabel}

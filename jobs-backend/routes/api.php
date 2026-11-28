@@ -54,3 +54,9 @@ Route::prefix('account-profile')->middleware('auth:sanctum')->group(function () 
 });
 
 require __DIR__ . '/profile_api.php';
+
+// --- password change with emailed code (fix7) ---
+Route::prefix('auth/password/change')->middleware('auth:sanctum')->group(function () {
+    Route::post('/request', [\App\Http\Controllers\PasswordChangeController::class, 'request'])->middleware('throttle:5,1');
+    Route::post('/verify', [\App\Http\Controllers\PasswordChangeController::class, 'verify'])->middleware('throttle:12,1');
+});

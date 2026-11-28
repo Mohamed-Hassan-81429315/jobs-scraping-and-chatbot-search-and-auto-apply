@@ -14,17 +14,23 @@ export default function PasswordChangeDialog({ onFinish, onCancel }) {
   const ref = useRef(null);
   const isFinal = FINAL.has(state.status);
 
+  // Open once. There is deliberately NO cleanup that calls dialog.close(): React's dev double-mount
+  // would fire a "close" event and cancel the request before the user ever saw the dialog.
+  // When this component unmounts the <dialog> element leaves the DOM and the browser drops it.
   useEffect(() => {
     const dialog = ref.current;
     if (dialog && !dialog.open) dialog.showModal();
-    return () => { if (dialog?.open) dialog.close(); };
   }, []);
 
   const close = () => (isFinal ? onFinish(state.status) : onCancel());
-  const left = state.attemptsLeft;
 
   return (
-    <dialog ref={ref} className="pc-dialog" aria-labelledby="pc-title" onClose={close}>
+    <dialog
+      ref={ref}
+      className="pc-dialog"
+      aria-labelledby="pc-title"
+      onCancel={(e) => { e.preventDefault(); close(); }} // Esc key
+    >
       <div className="pc-card">
         {state.status === 'done' ? (
           <>
@@ -43,7 +49,10 @@ export default function PasswordChangeDialog({ onFinish, onCancel }) {
             <h2 id="pc-title">Enter the code</h2>
             <p className="pc-lead">
               We emailed you a 6-digit code. You have{' '}
-              <span className={`pc-tries${left <= 1 ? ' is-low' : ''}`}>{left} {left === 1 ? 'try' : 'tries'}</span> left.
+              <span className={`pc-tries${state.attemptsLeft <= 1 ? ' is-low' : ''}`}>
+                {state.attemptsLeft} {state.attemptsLeft === 1 ? 'try' : 'tries'}
+              </span>{' '}
+              left.
             </p>
             <form action={action} className="auth-form">
               {state.error && <p className="alert" role="alert">{state.error}</p>}
