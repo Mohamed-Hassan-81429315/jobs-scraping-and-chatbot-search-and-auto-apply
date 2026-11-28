@@ -1,0 +1,1570 @@
+
+##### jobs-frontend/app/profile/page.js
+import { redirect } from 'next/navigation';
+import { Cairo } from 'next/font/google';
+import { api, getToken, getUser } from '../../lib/auth';
+import ProfileView from '../../components/profile/ProfileView';
+
+const cairo = Cairo({ subsets: ['arabic', 'latin'], variable: '--font-ar', display: 'swap' });
+
+export const metadata = {
+  title: 'ملفي الشخصي',
+  robots: { index: false, follow: false },
+  alternates: { canonical: '/profile' },
+};
+
+// Same photo the header menu shows (field name differs between projects, so try the usual ones).
+const PHOTO_KEYS = ['avatar_url', 'avatar', 'photo_url', 'photo', 'profile_photo_url', 'profile_photo', 'image', 'picture'];
+const userPhoto = (user) => PHOTO_KEYS.map((k) => user?.[k]).find((v) => typeof v === 'string' && v) || null;
+
+export default async function ProfilePage() {
+  const user = await getUser();
+  if (!user) redirect('/login?next=%2Fprofile');
+
+  const token = await getToken();
+  const res = await api('/profile', { token });
+
+  if (res.status === 401) redirect('/login?next=%2Fprofile');
+
+  const profile = res.ok ? { ...res.data.profile, avatar: res.data.profile.avatar || userPhoto(user) } : null;
+
+  return (
+    <main id="main" className={`pf-page ${cairo.variable}`} dir="rtl" lang="ar">
+      {profile ? (
+        <ProfileView initial={profile} editable />
+      ) : (
+        <div className="pf-card pf-error-card" role="alert">
+          تعذر تحميل ملفك الشخصي الآن. تأكد أن الخادم يعمل ثم أعد تحميل الصفحة.
+        </div>
+      )}
+    </main>
+  );
+}
+
+##### jobs-frontend/components/profile/ProfileView.js
+"use client";
+
+import { useEffect, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import Icon from './Icon';
+import ShareMenu from './ShareMenu';
+import { ItemEditor, PersonalEditor, HeaderEditor, LinksEditor, TagsEditor } from './Editors';
+import ProfileImageModal from '../ProfileImageModal';
+import { saveProfileAction, saveAvatarAction } from '../../app/auth/profile-actions';
+import {
+  SECTIONS, LIST_KEYS, LINK_TYPES, GENDERS, MARITAL, CURRENCIES,
+  normalize, blank, calcAge, ar, arGroup, linkHref,
+} from '../../lib/profile';
+import './profile.css';
+
+const SKILL_SUGGESTIONS = ['Python', 'JavaScript', 'SQL', 'Excel', 'التواصل', 'العمل الجماعي', 'حل المشكلات', 'إدارة الوقت'];
+const INTEREST_SUGGESTIONS = ['القراءة', 'البرمجة', 'التطوع', 'السفر', 'الرياضة', 'التصوير'];
+
+const readAsDataURL = (file) =>
+  new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = () => reject(new Error('read'));
+    r.readAsDataURL(file);
+  });
+
+/* ---------- small pieces ---------- */
+
+function ExpandText({ text, lines = 3 }) {
+  const ref = useRef(null);
+  const [open, setOpen] = useState(false);
+  const [clamped, setClamped] = useState(false);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (el) setClamped(el.scrollHeight > el.clientHeight + 1);
+  }, [text]);
+
+  return (
+    <>
+      <p ref={ref} className={`pf-text${open ? '' : ' is-clamped'}`} style={{ '--lines': lines }}>{text}</p>
+      {(clamped || open) && (
+        <button type="button" className="pf-more" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+          {open ? 'عرض أقل' : 'عرض المزيد'}
+        </button>
+      )}
+    </>
+  );
+}
+
+function SectionHead({ title, editable, onClick, icon = 'plus', label }) {
+  return (
+    <header className="pf-card-head">
+      <h2>{title}</h2>
+      {editable && (
+        <button type="button" className={`pf-icon-btn${icon === 'plus' ? ' pf-add' : ''}`} onClick={onClick} aria-label={label}>
+          <Icon name={icon} />
+        </button>
+      )}
+    </header>
+  );
+}
+
+function ListSection({ section, items, editable, onAdd, onEdit }) {
+  const cfg = SECTIONS[section];
+  if (!editable && !items.length) return null;
+
+  return (
+    <section className="pf-card" aria-label={cfg.title}>
+      <SectionHead title={cfg.title} editable={editable} onClick={onAdd} label={`إضافة ${cfg.singular}`} />
+      {items.length ? (
+        <ul className="pf-items">
+          {items.map((it, i) => {
+            const v = cfg.view(it);
+            const href = v.url ? linkHref('website', v.url) : null;
+            return (
+              <li key={it.id || i} className="pf-item">
+                <span className="pf-item-ico"><Icon name={cfg.icon} size={20} /></span>
+                <div className="pf-item-body">
+                  <h3>{v.title}</h3>
+                  {v.sub && <p className="pf-sub">{v.sub}</p>}
+                  {v.meta && <p className="pf-meta">{v.meta}</p>}
+                  {v.extra && <p className="pf-meta">{v.extra}</p>}
+                  {v.desc && <ExpandText text={v.desc} />}
+                  {href && (
+                    <a className="pf-ext" href={href} target="_blank" rel="noopener noreferrer nofollow">
+                      <Icon name="external" size={14} /> عرض الرابط
+                    </a>
+                  )}
+                </div>
+                {editable && (
+                  <button type="button" className="pf-icon-btn pf-item-edit" onClick={() => onEdit(i)} aria-label={`تعديل ${v.title}`}>
+                    <Icon name="pencil" size={16} />
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <div className="pf-empty">
+          <p>{cfg.empty}</p>
+          <button type="button" className="pf-btn pf-btn-outline" onClick={onAdd}><Icon name="plus" size={16} /> إضافة {cfg.singular}</button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function TagsSection({ title, items, editable, onEdit, emptyText }) {
+  if (!editable && !items.length) return null;
+  return (
+    <section className="pf-card" aria-label={title}>
+      <SectionHead title={title} editable={editable} onClick={onEdit} icon={items.length ? 'pencil' : 'plus'} label={`تعديل ${title}`} />
+      {items.length ? (
+        <ul className="pf-chips">
+          {items.map((t) => (
+            <li className="pf-chip" key={t}><Icon name="checkCircle" size={14} />{t}</li>
+          ))}
+        </ul>
+      ) : (
+        <div className="pf-empty">
+          <p>{emptyText}</p>
+          <button type="button" className="pf-btn pf-btn-outline" onClick={onEdit}><Icon name="plus" size={16} /> إضافة</button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/* ---------- main view ---------- */
+
+export default function ProfileView({ initial, editable = false }) {
+  const [profile, setProfile] = useState(() => ({ ...initial, data: normalize(initial.data) }));
+  const [editor, setEditor] = useState(null);
+  const [photoOpen, setPhotoOpen] = useState(false);
+  const [toast, setToast] = useState(null);
+  const timer = useRef(null);
+  const router = useRouter();
+
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  const d = profile.data;
+  const p = d.personal || {};
+  const close = () => setEditor(null);
+
+  function flash(msg) {
+    setToast(msg);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setToast(null), 2600);
+  }
+
+  async function persist(nextData, nextPublic = profile.is_public) {
+    const res = await saveProfileAction(nextData, nextPublic);
+    if (!res.ok) return { ok: false, error: res.error };
+    setProfile((prev) => ({
+      ...prev,
+      slug: res.profile.slug,
+      is_public: res.profile.is_public,
+      data: normalize(res.profile.data),
+    }));
+    flash('تم الحفظ بنجاح');
+    return { ok: true };
+  }
+
+  const saveItem = (section, index, item) => {
+    const list = [...d[section]];
+    if (index === null) list.unshift(item);
+    else list[index] = item;
+    return persist({ ...d, [section]: list });
+  };
+  const deleteItem = (section, index) => persist({ ...d, [section]: d[section].filter((_, i) => i !== index) });
+
+  async function togglePublic(next) {
+    const r = await persist(d, next);
+    if (!r.ok) flash(r.error);
+  }
+
+  async function onAvatar(file) {
+    if (file === undefined) return; // unchanged
+    const dataUrl = file ? await readAsDataURL(file) : null;
+    const res = await saveAvatarAction(dataUrl);
+    if (!res.ok) throw new Error(res.error);
+    setProfile((prev) => ({ ...prev, avatar: res.avatar }));
+    flash(file ? 'تم تحديث الصورة الشخصية' : 'تم حذف الصورة الشخصية');
+    router.refresh(); // header menu + other pages read the same photo
+  }
+
+  /* personal card rows */
+  const age = p.age ?? calcAge(p.birth_date);
+  const salary = p.expected_salary ? `${arGroup(p.expected_salary)} ${CURRENCIES[p.salary_currency || 'EGP'] || ''}` : null;
+  const rows = [
+    { label: 'العمر', value: age !== null && age !== undefined ? `${ar(age)} سنة` : null },
+    { label: 'الجنسية', value: p.nationality },
+    { label: 'النوع', value: GENDERS[p.gender] },
+    { label: 'الحالة الاجتماعية', value: MARITAL[p.marital_status] },
+    ...(editable ? [{ label: 'الراتب المتوقع', value: salary, hint: 'خاص بك' }] : []),
+  ];
+  const visibleRows = editable ? rows : rows.filter((r) => r.value);
+  const showPersonal = editable || visibleRows.length > 0 || d.summary;
+
+  const initialLetter = (d.name || '?').trim().charAt(0).toUpperCase();
+  const avatarEl = profile.avatar ? <img src={profile.avatar} alt="" /> : <span aria-hidden="true">{initialLetter}</span>;
+
+  return (
+    <>
+      {/* ---------- header card ---------- */}
+      <section className="pf-card pf-head" aria-label="البيانات الأساسية">
+        <div className="pf-head-main">
+          {editable ? (
+            <button type="button" className="pf-avatar pf-avatar-btn" onClick={() => setPhotoOpen(true)} aria-label="تغيير الصورة الشخصية">
+              {avatarEl}
+              <span className="pf-avatar-cam"><Icon name="camera" size={22} /></span>
+            </button>
+          ) : (
+            <div className="pf-avatar" role="img" aria-label={d.name}>{avatarEl}</div>
+          )}
+
+          <div className="pf-id">
+            <h1>{d.name}</h1>
+            {d.headline && <p className="pf-headline">{d.headline}</p>}
+            {d.location && <p className="pf-loc">{d.location}</p>}
+
+            {d.links.length > 0 && (
+              <ul className="pf-links">
+                {d.links.map((l, i) => {
+                  const href = linkHref(l.type, l.value);
+                  const t = LINK_TYPES.find((x) => x.id === l.type);
+                  if (!href) return null;
+                  const ext = href.startsWith('http');
+                  return (
+                    <li key={`${l.type}-${i}`}>
+                      <a href={href} {...(ext ? { target: '_blank', rel: 'noopener noreferrer nofollow' } : {})}>
+                        <Icon name={t?.icon || 'link'} size={15} />
+                        {t?.label || l.type}
+                      </a>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {editable && (
+              <button type="button" className="pf-linkbtn" onClick={() => setEditor({ kind: 'links' })}>
+                {d.links.length ? 'تعديل روابط التواصل' : '+ أضف روابط التواصل'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="pf-actions">
+          {editable && (
+            <button type="button" className="pf-icon-btn" onClick={() => setEditor({ kind: 'header' })} aria-label="تعديل البيانات الأساسية">
+              <Icon name="pencil" />
+            </button>
+          )}
+          <ShareMenu
+            slug={profile.slug}
+            name={d.name}
+            headline={d.headline}
+            isPublic={profile.is_public}
+            canToggle={editable}
+            onTogglePublic={togglePublic}
+          />
+        </div>
+      </section>
+
+      {/* ---------- personal info ---------- */}
+      {showPersonal && (
+        <section className="pf-card" aria-label="المعلومات الشخصية">
+          <SectionHead title="المعلومات الشخصية" editable={editable} icon="pencil" onClick={() => setEditor({ kind: 'personal' })} label="تعديل المعلومات الشخصية" />
+          {visibleRows.length > 0 && (
+            <dl className="pf-facts">
+              {visibleRows.map((r) => (
+                <div key={r.label}>
+                  <dt>{r.label}{r.hint && <small>{r.hint}</small>}</dt>
+                  <dd>{r.value || '—'}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
+          {(d.summary || editable) && (
+            <div className="pf-summary">
+              <h3>الملخص المهني</h3>
+              {d.summary ? <ExpandText text={d.summary} /> : <p className="pf-muted">أضف نبذة قصيرة تعرّف بك.</p>}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* ---------- repeatable sections ---------- */}
+      {LIST_KEYS.map((s) => (
+        <ListSection
+          key={s}
+          section={s}
+          items={d[s]}
+          editable={editable}
+          onAdd={() => setEditor({ kind: 'item', section: s, index: null, item: blank(s) })}
+          onEdit={(i) => setEditor({ kind: 'item', section: s, index: i, item: d[s][i] })}
+        />
+      ))}
+
+      <TagsSection title="الاهتمامات" items={d.interests} editable={editable} onEdit={() => setEditor({ kind: 'tags', key: 'interests' })} emptyText="أضف اهتماماتك ليتعرف عليك أصحاب العمل أكثر." />
+      <TagsSection title="المهارات" items={d.skills} editable={editable} onEdit={() => setEditor({ kind: 'tags', key: 'skills' })} emptyText="أضف مهاراتك لتظهر في نتائج البحث." />
+
+      {/* ---------- editors ---------- */}
+      {editable && editor?.kind === 'header' && (
+        <HeaderEditor data={d} onClose={close} onSave={(patch) => persist({ ...d, ...patch })} />
+      )}
+      {editable && editor?.kind === 'personal' && (
+        <PersonalEditor personal={p} summary={d.summary} onClose={close} onSave={({ personal, summary }) => persist({ ...d, personal, summary })} />
+      )}
+      {editable && editor?.kind === 'links' && (
+        <LinksEditor links={d.links} onClose={close} onSave={(links) => persist({ ...d, links })} />
+      )}
+      {editable && editor?.kind === 'tags' && (
+        <TagsEditor
+          title={editor.key === 'skills' ? 'المهارات' : 'الاهتمامات'}
+          items={d[editor.key]}
+          max={editor.key === 'skills' ? 60 : 20}
+          placeholder={editor.key === 'skills' ? 'اكتب مهارة ثم اضغط Enter' : 'اكتب اهتماماً ثم اضغط Enter'}
+          suggestions={editor.key === 'skills' ? SKILL_SUGGESTIONS : INTEREST_SUGGESTIONS}
+          onClose={close}
+          onSave={(list) => persist({ ...d, [editor.key]: list })}
+        />
+      )}
+      {editable && editor?.kind === 'item' && (
+        <ItemEditor
+          key={editor.item.id}
+          section={editor.section}
+          item={editor.item}
+          isNew={editor.index === null}
+          onClose={close}
+          onSave={(item) => saveItem(editor.section, editor.index, item)}
+          onDelete={() => deleteItem(editor.section, editor.index)}
+        />
+      )}
+
+      {editable && (
+        <ProfileImageModal open={photoOpen} onClose={() => setPhotoOpen(false)} initialSrc={profile.avatar || null} onSave={onAvatar} />
+      )}
+
+      {toast && <div className="pf-toast" role="status">{toast}</div>}
+    </>
+  );
+}
+
+##### jobs-frontend/components/profile/Editors.js
+"use client";
+
+import { useState } from 'react';
+import Modal from './Modal';
+import Icon from './Icon';
+import { SECTIONS, LINK_TYPES, GENDERS, MARITAL, CURRENCIES, clean, linkHref, normalizeUrl } from '../../lib/profile';
+
+/* ---------- helpers ---------- */
+
+function useSubmit(onSave, onClose) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  async function run(payload) {
+    setErr('');
+    setBusy(true);
+    try {
+      const r = await onSave(payload);
+      if (r && r.ok === false) setErr(r.error || 'تعذر الحفظ.');
+      else onClose();
+    } catch {
+      setErr('تعذر الحفظ. حاول مرة أخرى.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return { busy, err, setErr, run };
+}
+
+function Field({ label, children, span2 = true }) {
+  return (
+    <label className={`pf-field${span2 ? '' : ' is-half'}`}>
+      <span>{label}</span>
+      {children}
+    </label>
+  );
+}
+
+function Footer({ busy, onClose, onDelete, deleteLabel = 'حذف' }) {
+  const [confirm, setConfirm] = useState(false);
+  return (
+    <>
+      <button type="submit" className="pf-btn pf-btn-primary" disabled={busy}>{busy ? 'جاري الحفظ...' : 'حفظ'}</button>
+      <button type="button" className="pf-btn" onClick={onClose} disabled={busy}>إلغاء</button>
+      {onDelete && (
+        <button
+          type="button"
+          className="pf-btn pf-btn-danger pf-push"
+          disabled={busy}
+          onClick={() => (confirm ? onDelete() : setConfirm(true))}
+          onBlur={() => setConfirm(false)}
+        >
+          <Icon name="trash" size={16} />
+          {confirm ? 'تأكيد الحذف' : deleteLabel}
+        </button>
+      )}
+    </>
+  );
+}
+
+const ErrorLine = ({ err }) => (err ? <p className="pf-form-error" role="alert">{err}</p> : null);
+
+/* ---------- repeatable items (experience, education, ...) ---------- */
+
+export function ItemEditor({ section, item, isNew, onSave, onDelete, onClose }) {
+  const cfg = SECTIONS[section];
+  const [v, setV] = useState({ ...item });
+  const { busy, err, setErr, run } = useSubmit(onSave, onClose);
+  const del = useSubmit(onDelete || (async () => ({ ok: true })), onClose);
+  const set = (k, val) => setV((p) => ({ ...p, [k]: val }));
+
+  function submit(e) {
+    e.preventDefault();
+    const missing = cfg.fields.find((f) => f.req && !String(v[f.k] ?? '').trim());
+    if (missing) return setErr(`حقل «${missing.l}» مطلوب.`);
+    if (v.from && v.to && !v.current && String(v.to) < String(v.from)) return setErr('تاريخ النهاية يجب أن يكون بعد تاريخ البداية.');
+
+    const next = { ...v };
+    for (const f of cfg.fields) if (f.t === 'url' && next[f.k]) next[f.k] = normalizeUrl(next[f.k]);
+    if (next.current) next.to = null;
+    run(clean(next));
+  }
+
+  const title = `${isNew ? 'إضافة' : 'تعديل'} ${cfg.singular}`;
+  const shownErr = err || del.err;
+
+  return (
+    <Modal
+      title={title}
+      onClose={onClose}
+      onSubmit={submit}
+      busy={busy || del.busy}
+      footer={<Footer busy={busy || del.busy} onClose={onClose} onDelete={isNew ? null : () => del.run()} />}
+    >
+      <div className="pf-grid">
+        {cfg.fields.map((f) => {
+          if (f.hideIf && v[f.hideIf]) return null;
+          const val = v[f.k] ?? '';
+          if (f.t === 'check') {
+            return (
+              <label key={f.k} className="pf-check">
+                <input type="checkbox" checked={!!v[f.k]} onChange={(e) => set(f.k, e.target.checked)} />
+                <span>{f.l}</span>
+              </label>
+            );
+          }
+          let control;
+          if (f.t === 'area') {
+            control = <textarea rows={5} maxLength={f.max} value={val} onChange={(e) => set(f.k, e.target.value)} />;
+          } else if (f.t === 'select') {
+            control = (
+              <select value={val} onChange={(e) => set(f.k, e.target.value)}>
+                <option value="">اختر</option>
+                {f.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </select>
+            );
+          } else if (f.t === 'month') {
+            control = <input type="month" value={val} max="2100-12" onChange={(e) => set(f.k, e.target.value)} />;
+          } else if (f.t === 'year') {
+            control = <input type="number" inputMode="numeric" min="1950" max="2100" value={val} onChange={(e) => set(f.k, e.target.value.slice(0, 4))} />;
+          } else if (f.t === 'url') {
+            control = <input type="text" dir="ltr" inputMode="url" placeholder="https://" maxLength={f.max} value={val} onChange={(e) => set(f.k, e.target.value)} />;
+          } else {
+            control = <input type="text" maxLength={f.max} value={val} onChange={(e) => set(f.k, e.target.value)} />;
+          }
+          return <Field key={f.k} label={f.l + (f.req ? ' *' : '')} span2={!f.half}>{control}</Field>;
+        })}
+      </div>
+      <ErrorLine err={shownErr} />
+    </Modal>
+  );
+}
+
+/* ---------- header (name, title, location) ---------- */
+
+export function HeaderEditor({ data, onSave, onClose }) {
+  const [v, setV] = useState({ name: data.name || '', headline: data.headline || '', location: data.location || '' });
+  const { busy, err, setErr, run } = useSubmit(onSave, onClose);
+
+  function submit(e) {
+    e.preventDefault();
+    if (v.name.trim().length < 2) return setErr('الاسم مطلوب (حرفان على الأقل).');
+    run(clean(v));
+  }
+
+  return (
+    <Modal title="تعديل البيانات الأساسية" onClose={onClose} onSubmit={submit} busy={busy} footer={<Footer busy={busy} onClose={onClose} />}>
+      <div className="pf-grid">
+        <Field label="الاسم الكامل *"><input maxLength={100} value={v.name} onChange={(e) => setV({ ...v, name: e.target.value })} /></Field>
+        <Field label="المسمى الوظيفي"><input maxLength={120} value={v.headline} onChange={(e) => setV({ ...v, headline: e.target.value })} placeholder="مثال: مهندس ذكاء اصطناعي" /></Field>
+        <Field label="الموقع"><input maxLength={120} value={v.location} onChange={(e) => setV({ ...v, location: e.target.value })} placeholder="مصر، القاهرة" /></Field>
+      </div>
+      <ErrorLine err={err} />
+    </Modal>
+  );
+}
+
+/* ---------- personal info + summary ---------- */
+
+export function PersonalEditor({ personal, summary, onSave, onClose }) {
+  const [v, setV] = useState({
+    birth_date: personal.birth_date || '',
+    nationality: personal.nationality || '',
+    gender: personal.gender || '',
+    marital_status: personal.marital_status || '',
+    expected_salary: personal.expected_salary ?? '',
+    salary_currency: personal.salary_currency || 'EGP',
+  });
+  const [sum, setSum] = useState(summary || '');
+  const { busy, err, setErr, run } = useSubmit(onSave, onClose);
+  const set = (k, val) => setV((p) => ({ ...p, [k]: val }));
+  const today = new Date().toISOString().slice(0, 10);
+
+  function submit(e) {
+    e.preventDefault();
+    if (v.birth_date && v.birth_date >= today) return setErr('تاريخ الميلاد غير صحيح.');
+    const salary = String(v.expected_salary).trim();
+    if (salary && !/^\d{1,9}$/.test(salary)) return setErr('الراتب المتوقع يجب أن يكون رقماً صحيحاً.');
+    run({
+      personal: clean({ ...v, expected_salary: salary ? Number(salary) : null, salary_currency: salary ? v.salary_currency : null }),
+      summary: clean(sum),
+    });
+  }
+
+  return (
+    <Modal title="تعديل المعلومات الشخصية" onClose={onClose} onSubmit={submit} busy={busy} footer={<Footer busy={busy} onClose={onClose} />}>
+      <div className="pf-grid">
+        <Field label="تاريخ الميلاد" span2={false}><input type="date" max={today} value={v.birth_date} onChange={(e) => set('birth_date', e.target.value)} /></Field>
+        <Field label="الجنسية" span2={false}><input maxLength={60} value={v.nationality} onChange={(e) => set('nationality', e.target.value)} /></Field>
+        <Field label="النوع" span2={false}>
+          <select value={v.gender} onChange={(e) => set('gender', e.target.value)}>
+            <option value="">اختر</option>
+            {Object.entries(GENDERS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </select>
+        </Field>
+        <Field label="الحالة الاجتماعية" span2={false}>
+          <select value={v.marital_status} onChange={(e) => set('marital_status', e.target.value)}>
+            <option value="">اختر</option>
+            {Object.entries(MARITAL).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </select>
+        </Field>
+        <Field label="الراتب المتوقع (شهرياً)" span2={false}>
+          <input inputMode="numeric" dir="ltr" value={v.expected_salary} onChange={(e) => set('expected_salary', e.target.value.replace(/\D/g, '').slice(0, 9))} />
+        </Field>
+        <Field label="العملة" span2={false}>
+          <select value={v.salary_currency} onChange={(e) => set('salary_currency', e.target.value)}>
+            {Object.entries(CURRENCIES).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </select>
+        </Field>
+        <Field label="الملخص المهني">
+          <textarea rows={6} maxLength={3000} value={sum} onChange={(e) => setSum(e.target.value)} placeholder="اكتب نبذة قصيرة عن خبرتك وما تبحث عنه." />
+        </Field>
+      </div>
+      <p className="pf-form-note">الراتب المتوقع وتاريخ الميلاد لا يظهران في الرابط العام، ويظهر العمر فقط.</p>
+      <ErrorLine err={err} />
+    </Modal>
+  );
+}
+
+/* ---------- contact links ---------- */
+
+export function LinksEditor({ links, onSave, onClose }) {
+  const [rows, setRows] = useState(links.length ? links.map((l) => ({ ...l })) : [{ type: 'linkedin', value: '' }]);
+  const { busy, err, setErr, run } = useSubmit(onSave, onClose);
+  const setRow = (i, patch) => setRows((r) => r.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+
+  function submit(e) {
+    e.preventDefault();
+    const filled = rows.map((r) => ({ type: r.type, value: r.value.trim() })).filter((r) => r.value);
+    const bad = filled.find((r) => !linkHref(r.type, r.value));
+    if (bad) return setErr(`الرابط غير صالح: ${bad.value}`);
+    run(filled);
+  }
+
+  return (
+    <Modal title="روابط التواصل" onClose={onClose} onSubmit={submit} busy={busy} footer={<Footer busy={busy} onClose={onClose} />}>
+      <div className="pf-links-edit">
+        {rows.map((r, i) => {
+          const t = LINK_TYPES.find((x) => x.id === r.type);
+          return (
+            <div className="pf-link-row" key={i}>
+              <select value={r.type} onChange={(e) => setRow(i, { type: e.target.value })} aria-label="نوع الرابط">
+                {LINK_TYPES.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
+              </select>
+              <input
+                dir="ltr"
+                maxLength={200}
+                value={r.value}
+                placeholder={t?.placeholder}
+                onChange={(e) => setRow(i, { value: e.target.value })}
+                aria-label="الرابط"
+              />
+              <button type="button" className="pf-icon-btn" onClick={() => setRows((x) => x.filter((_, j) => j !== i))} aria-label="حذف الرابط">
+                <Icon name="trash" size={16} />
+              </button>
+            </div>
+          );
+        })}
+        {rows.length < 8 && (
+          <button type="button" className="pf-btn pf-btn-ghost" onClick={() => setRows((x) => [...x, { type: 'website', value: '' }])}>
+            <Icon name="plus" size={16} /> إضافة رابط
+          </button>
+        )}
+      </div>
+      <p className="pf-form-note">تظهر هذه الروابط لكل من يفتح رابط ملفك العام.</p>
+      <ErrorLine err={err} />
+    </Modal>
+  );
+}
+
+/* ---------- tags (skills, interests) ---------- */
+
+export function TagsEditor({ title, items, max, placeholder, suggestions = [], onSave, onClose }) {
+  const [list, setList] = useState(items);
+  const [draft, setDraft] = useState('');
+  const { busy, err, setErr, run } = useSubmit(onSave, onClose);
+
+  function add(raw) {
+    const t = raw.trim().replace(/\s+/g, ' ').slice(0, 40);
+    if (!t) return;
+    if (list.some((x) => x.toLowerCase() === t.toLowerCase())) { setDraft(''); return; }
+    if (list.length >= max) return setErr(`الحد الأقصى ${max} عنصراً.`);
+    setErr('');
+    setList((l) => [...l, t]);
+    setDraft('');
+  }
+
+  function onKey(e) {
+    if (e.key === 'Enter' || e.key === ',' || e.key === '،') { e.preventDefault(); add(draft); }
+    else if (e.key === 'Backspace' && !draft && list.length) setList((l) => l.slice(0, -1));
+  }
+
+  function submit(e) {
+    e.preventDefault();
+    run(draft.trim() ? [...list, draft.trim().slice(0, 40)].slice(0, max) : list);
+  }
+
+  const free = suggestions.filter((s) => !list.some((x) => x.toLowerCase() === s.toLowerCase())).slice(0, 8);
+
+  return (
+    <Modal title={title} onClose={onClose} onSubmit={submit} busy={busy} footer={<Footer busy={busy} onClose={onClose} />}>
+      <div className="pf-tags-edit">
+        <div className="pf-chips">
+          {list.map((t) => (
+            <span className="pf-chip is-edit" key={t}>
+              {t}
+              <button type="button" onClick={() => setList((l) => l.filter((x) => x !== t))} aria-label={`حذف ${t}`}><Icon name="x" size={12} /></button>
+            </span>
+          ))}
+        </div>
+        <div className="pf-tag-input">
+          <input value={draft} maxLength={40} onChange={(e) => setDraft(e.target.value)} onKeyDown={onKey} placeholder={placeholder} aria-label={title} />
+          <button type="button" className="pf-btn" onClick={() => add(draft)}>إضافة</button>
+        </div>
+        {free.length > 0 && (
+          <div className="pf-suggest">
+            <span>اقتراحات:</span>
+            {free.map((s) => <button type="button" key={s} onClick={() => add(s)}>+ {s}</button>)}
+          </div>
+        )}
+        <p className="pf-form-note">{list.length} / {max}</p>
+      </div>
+      <ErrorLine err={err} />
+    </Modal>
+  );
+}
+
+##### jobs-frontend/lib/profile.js
+// Shared helpers + section schemas for the job-seeker profile (safe on server and client).
+
+export const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+
+const nfPlain = new Intl.NumberFormat('ar-EG', { useGrouping: false });
+const nfGroup = new Intl.NumberFormat('ar-EG');
+export const ar = (n) => (n === null || n === undefined || n === '' ? '' : nfPlain.format(Number(n)));
+export const arGroup = (n) => nfGroup.format(Number(n));
+
+export const LIST_KEYS = ['experience', 'education', 'courses', 'certificates', 'projects'];
+
+export const EMPTY = {
+  name: '', headline: '', location: '', summary: '',
+  personal: {}, links: [],
+  experience: [], education: [], courses: [], certificates: [], projects: [],
+  interests: [], skills: [],
+};
+
+export function normalize(data) {
+  const d = data || {};
+  const out = { ...EMPTY, ...d, personal: { ...(d.personal || {}) } };
+  for (const k of [...LIST_KEYS, 'links', 'skills', 'interests']) out[k] = Array.isArray(out[k]) ? out[k] : [];
+  return out;
+}
+
+/** Trim strings, turn '' into null, recursively. */
+export function clean(v) {
+  if (typeof v === 'string') { const t = v.trim(); return t === '' ? null : t; }
+  if (Array.isArray(v)) return v.map(clean);
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, clean(x)]));
+  return v;
+}
+
+export function calcAge(iso) {
+  if (!iso) return null;
+  const b = new Date(iso);
+  if (isNaN(b)) return null;
+  const n = new Date();
+  let a = n.getFullYear() - b.getFullYear();
+  const m = n.getMonth() - b.getMonth();
+  if (m < 0 || (m === 0 && n.getDate() < b.getDate())) a--;
+  return a >= 0 && a < 120 ? a : null;
+}
+
+export function fmtMonth(ym) {
+  if (!ym) return '';
+  const [y, m] = String(ym).split('-').map(Number);
+  if (!y || !m) return '';
+  return new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString('ar-EG', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+}
+
+const range = (from, to, current) => {
+  const f = fmtMonth(from);
+  const t = current ? 'حتى الآن' : fmtMonth(to);
+  return [f, t].filter(Boolean).join(' - ');
+};
+
+/** Add https:// when missing; returns '' for empty. */
+export function normalizeUrl(v) {
+  const s = String(v || '').trim();
+  if (!s) return '';
+  return /^https?:\/\//i.test(s) ? s : 'https://' + s.replace(/^\/+/, '');
+}
+
+/** Only http(s), mailto and tel links are ever rendered. */
+export function linkHref(type, value) {
+  const v = String(value || '').trim();
+  if (!v) return null;
+  if (type === 'email') return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v) ? `mailto:${v}` : null;
+  if (type === 'phone') {
+    const d = v.replace(/[^\d+]/g, '');
+    return d.length >= 6 ? `tel:${d}` : null;
+  }
+  if (!/^https?:\/\//i.test(v) && /^[a-z][a-z0-9+.-]*:/i.test(v) && !/^[a-z0-9.-]+:\d+/i.test(v)) return null;
+  try {
+    const url = new URL(normalizeUrl(v));
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+export const LINK_TYPES = [
+  { id: 'linkedin', label: 'LinkedIn', icon: 'link', placeholder: 'linkedin.com/in/username' },
+  { id: 'github', label: 'GitHub', icon: 'link', placeholder: 'github.com/username' },
+  { id: 'website', label: 'موقع شخصي', icon: 'globe', placeholder: 'example.com' },
+  { id: 'twitter', label: 'X (Twitter)', icon: 'link', placeholder: 'x.com/username' },
+  { id: 'facebook', label: 'Facebook', icon: 'link', placeholder: 'facebook.com/username' },
+  { id: 'behance', label: 'Behance', icon: 'link', placeholder: 'behance.net/username' },
+  { id: 'email', label: 'البريد الإلكتروني', icon: 'mail', placeholder: 'name@example.com' },
+  { id: 'phone', label: 'رقم الهاتف', icon: 'phone', placeholder: '+20 10 0000 0000' },
+];
+
+export const GENDERS = { male: 'ذكر', female: 'أنثى' };
+export const MARITAL = { single: 'أعزب', married: 'متزوج', divorced: 'مطلق', widowed: 'أرمل' };
+export const CURRENCIES = { EGP: 'جنيه مصري', USD: 'دولار', SAR: 'ريال سعودي', AED: 'درهم إماراتي', EUR: 'يورو' };
+
+const DEGREES = ['ثانوية عامة', 'دبلوم', 'بكالوريوس / ليسانس', 'ماجستير', 'دكتوراه'].map((v) => ({ value: v, label: v }));
+
+/** Field types: text | area | month | year | select | check | url */
+export const SECTIONS = {
+  experience: {
+    title: 'الخبرة', singular: 'خبرة', icon: 'building',
+    empty: 'أضف خبراتك العملية لتزيد فرصتك أمام أصحاب العمل.',
+    fields: [
+      { k: 'title', l: 'المسمى الوظيفي', req: true, max: 120 },
+      { k: 'company', l: 'الشركة', req: true, max: 120 },
+      { k: 'location', l: 'المكان', max: 120 },
+      { k: 'from', l: 'من', t: 'month', half: true },
+      { k: 'to', l: 'إلى', t: 'month', half: true, hideIf: 'current' },
+      { k: 'current', l: 'ما زلت أعمل هنا', t: 'check' },
+      { k: 'description', l: 'الوصف', t: 'area', max: 2000 },
+    ],
+    view: (i) => ({
+      title: i.title,
+      sub: [i.company, i.location].filter(Boolean).join('، '),
+      meta: range(i.from, i.to, i.current),
+      desc: i.description,
+    }),
+  },
+  education: {
+    title: 'التعليم', singular: 'مؤهل', icon: 'cap',
+    empty: 'أضف مؤهلاتك الدراسية.',
+    fields: [
+      { k: 'degree', l: 'الدرجة العلمية', t: 'select', options: DEGREES },
+      { k: 'school', l: 'الجامعة / المعهد', req: true, max: 160 },
+      { k: 'field', l: 'الكلية / التخصص', max: 160 },
+      { k: 'from', l: 'سنة البداية', t: 'year', half: true },
+      { k: 'to', l: 'سنة التخرج', t: 'year', half: true },
+      { k: 'grade', l: 'التقدير', max: 60 },
+    ],
+    view: (i) => ({
+      title: i.school,
+      sub: [i.degree, i.field].filter(Boolean).join(' - '),
+      meta: [i.from, i.to].filter(Boolean).map(ar).join(' - '),
+      extra: i.grade ? `التقدير: ${i.grade}` : '',
+    }),
+  },
+  courses: {
+    title: 'الدورات التعليمية', singular: 'دورة', icon: 'book',
+    empty: 'لم تُضف أي دورات بعد. أضف الدورات التي أتممتها.',
+    fields: [
+      { k: 'title', l: 'اسم الدورة', req: true, max: 160 },
+      { k: 'provider', l: 'الجهة المقدمة', max: 160 },
+      { k: 'date', l: 'تاريخ الإتمام', t: 'month' },
+    ],
+    view: (i) => ({ title: i.title, sub: i.provider, meta: fmtMonth(i.date) }),
+  },
+  certificates: {
+    title: 'الشهادات', singular: 'شهادة', icon: 'award',
+    empty: 'لم تُضف أي شهادات بعد. أضف شهاداتك واعتماداتك المهنية.',
+    fields: [
+      { k: 'title', l: 'اسم الشهادة', req: true, max: 160 },
+      { k: 'issuer', l: 'الجهة المانحة', max: 160 },
+      { k: 'date', l: 'تاريخ الإصدار', t: 'month' },
+      { k: 'url', l: 'رابط الشهادة', t: 'url', max: 300 },
+    ],
+    view: (i) => ({ title: i.title, sub: i.issuer, meta: fmtMonth(i.date), url: i.url }),
+  },
+  projects: {
+    title: 'المشاريع', singular: 'مشروع', icon: 'folder',
+    empty: 'لم تُضف أي مشاريع بعد. اعرض أعمالك ومشاريعك.',
+    fields: [
+      { k: 'title', l: 'اسم المشروع', req: true, max: 160 },
+      { k: 'date', l: 'التاريخ', t: 'month', half: true },
+      { k: 'url', l: 'رابط المشروع', t: 'url', max: 300, half: true },
+      { k: 'description', l: 'الوصف', t: 'area', max: 2000 },
+    ],
+    view: (i) => ({ title: i.title, meta: fmtMonth(i.date), desc: i.description, url: i.url }),
+  },
+};
+
+export function blank(section) {
+  return { id: uid(), ...(section === 'experience' ? { current: false } : {}) };
+}
+
+##### jobs-frontend/app/p/[slug]/page.js
+import { cache } from 'react';
+import { notFound } from 'next/navigation';
+import { Cairo } from 'next/font/google';
+import { api } from '../../../lib/auth';
+import { linkHref } from '../../../lib/profile';
+import ProfileView from '../../../components/profile/ProfileView';
+
+const cairo = Cairo({ subsets: ['arabic', 'latin'], variable: '--font-ar', display: 'swap' });
+
+const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000';
+
+const load = cache((slug) => api(`/profile/public/${encodeURIComponent(slug)}`));
+
+export async function generateMetadata({ params }) {
+  const { slug } = await params;
+  const res = await load(slug);
+  if (!res.ok) return { title: 'الملف الشخصي غير متاح', robots: { index: false, follow: false } };
+
+  const d = res.data.profile.data || {};
+  const title = [d.name, d.headline].filter(Boolean).join(' | ');
+  const description = (d.summary || '').slice(0, 160) || `الملف الشخصي لـ ${d.name}`;
+
+  return {
+    title,
+    description,
+    robots: { index: false, follow: false },
+    alternates: { canonical: `/p/${slug}` },
+    openGraph: { type: 'profile', title, description, url: `/p/${slug}` },
+    twitter: { card: 'summary', title, description },
+  };
+}
+
+export default async function PublicProfilePage({ params }) {
+  const { slug } = await params;
+  const res = await load(slug);
+  if (!res.ok) notFound();
+
+  const profile = res.data.profile;
+  const d = profile.data || {};
+
+  const person = {
+    '@context': 'https://schema.org',
+    '@type': 'Person',
+    name: d.name,
+    jobTitle: d.headline || undefined,
+    address: d.location || undefined,
+    url: `${SITE_URL}/p/${slug}`,
+    sameAs: (d.links || [])
+      .map((l) => linkHref(l.type, l.value))
+      .filter((h) => h && h.startsWith('http')),
+  };
+
+  return (
+    <main id="main" className={`pf-page ${cairo.variable}`} dir="rtl" lang="ar">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(person).replace(/</g, '\\u003c') }}
+      />
+      <ProfileView initial={profile} editable={false} />
+    </main>
+  );
+}
+
+##### jobs-frontend/app/auth/profile-actions.js
+"use server";
+
+import { api, getToken } from '../../lib/auth';
+
+function failure(res) {
+  if (res.status === 0) return 'تعذر الاتصال بالخادم. حاول مرة أخرى.';
+  if (res.status === 401) return 'انتهت الجلسة. سجّل الدخول مرة أخرى.';
+  if (res.status === 429) return 'محاولات كثيرة. انتظر قليلاً ثم أعد المحاولة.';
+  return 'تعذر الحفظ. تحقق من البيانات وحاول مرة أخرى.';
+}
+
+export async function saveProfileAction(data, isPublic) {
+  const token = await getToken();
+  if (!token) return { ok: false, error: failure({ status: 401 }) };
+
+  const res = await api('/profile', { method: 'PUT', token, body: { data, is_public: !!isPublic } });
+  if (!res.ok) return { ok: false, error: failure(res) };
+
+  const { avatar, ...profile } = res.data.profile; // avatar is large and unchanged here
+  return { ok: true, profile };
+}
+
+export async function saveAvatarAction(avatar) {
+  const token = await getToken();
+  if (!token) return { ok: false, error: failure({ status: 401 }) };
+
+  const res = await api('/profile/avatar', { method: 'PUT', token, body: { avatar: avatar || null } });
+  if (!res.ok) return { ok: false, error: failure(res) };
+
+  return { ok: true, avatar: res.data.avatar ?? null };
+}
+
+##### jobs-backend/app/Http/Controllers/ProfileController.php
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\Profile;
+use App\Models\User;
+use App\Support\SharedPhoto;
+use Carbon\Carbon;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
+
+class ProfileController extends Controller
+{
+    private const MAX_AVATAR_BYTES = 3000000;
+
+    /** Repeatable sections and the rules for each item's fields. */
+    private const LISTS = [
+        'experience' => [
+            'title' => 'required|string|max:120',
+            'company' => 'required|string|max:120',
+            'location' => 'nullable|string|max:120',
+            'from' => 'nullable|date_format:Y-m',
+            'to' => 'nullable|date_format:Y-m',
+            'current' => 'nullable|boolean',
+            'description' => 'nullable|string|max:2000',
+        ],
+        'education' => [
+            'degree' => 'nullable|string|max:60',
+            'school' => 'required|string|max:160',
+            'field' => 'nullable|string|max:160',
+            'from' => 'nullable|digits:4',
+            'to' => 'nullable|digits:4',
+            'grade' => 'nullable|string|max:60',
+        ],
+        'courses' => [
+            'title' => 'required|string|max:160',
+            'provider' => 'nullable|string|max:160',
+            'date' => 'nullable|date_format:Y-m',
+        ],
+        'certificates' => [
+            'title' => 'required|string|max:160',
+            'issuer' => 'nullable|string|max:160',
+            'date' => 'nullable|date_format:Y-m',
+            'url' => 'nullable|url:http,https|max:300',
+        ],
+        'projects' => [
+            'title' => 'required|string|max:160',
+            'url' => 'nullable|url:http,https|max:300',
+            'date' => 'nullable|date_format:Y-m',
+            'description' => 'nullable|string|max:2000',
+        ],
+    ];
+
+    public function show(Request $request): JsonResponse
+    {
+        $user = $request->user();
+
+        return response()->json(['profile' => $this->present($this->ensure($user), $user)]);
+    }
+
+    public function update(Request $request): JsonResponse
+    {
+        $v = $request->validate($this->rules());
+        $user = $request->user();
+
+        $profile = $this->ensure($user);
+        $profile->data = $v['data'];
+        if (array_key_exists('is_public', $v)) {
+            $profile->is_public = (bool) $v['is_public'];
+        }
+        $profile->save();
+
+        return response()->json(['profile' => $this->present($profile, $user)]);
+    }
+
+    /** Save or remove the ONE photo shared by the header, /account/profile and /profile. */
+    public function avatar(Request $request): JsonResponse
+    {
+        $v = $request->validate(['avatar' => ['nullable', 'string', 'max:4500000']]);
+        $avatar = $v['avatar'] ?? null;
+        $user = $request->user();
+
+        $raw = null;
+        $mime = null;
+        if ($avatar !== null) {
+            if (!preg_match('#^data:(image/(?:jpeg|png|webp));base64,#', substr($avatar, 0, 40), $m)) {
+                throw ValidationException::withMessages(['avatar' => ['Unsupported image type.']]);
+            }
+            $mime = $m[1];
+            $raw = base64_decode(substr($avatar, strlen($m[0])), true);
+            if ($raw === false || strlen($raw) > self::MAX_AVATAR_BYTES || @getimagesizefromstring($raw) === false) {
+                throw ValidationException::withMessages(['avatar' => ['Invalid image.']]);
+            }
+        }
+
+        $profile = $this->ensure($user);
+
+        $shared = false;
+        try {
+            $shared = SharedPhoto::write($user, $raw, $mime);
+        } catch (\Throwable $e) {
+            report($e);
+        }
+
+        // With a shared column, profiles.avatar is only a fallback and is cleared to avoid a stale copy.
+        $profile->avatar = $shared ? null : $avatar;
+        $profile->save();
+
+        $user->refresh();
+
+        return response()->json(['avatar' => SharedPhoto::read($user) ?? $profile->avatar]);
+    }
+
+    /** Read-only profile for the share link. Private data is removed. */
+    public function publicShow(string $slug): JsonResponse
+    {
+        $profile = Profile::with('user')->where('slug', $slug)->where('is_public', true)->first();
+        abort_if(!$profile, 404);
+
+        $data = $profile->data ?? [];
+        $personal = $data['personal'] ?? [];
+
+        if (!empty($personal['birth_date'])) {
+            try {
+                $personal['age'] = Carbon::parse($personal['birth_date'])->age;
+            } catch (\Throwable) {
+            }
+        }
+        unset($personal['birth_date'], $personal['expected_salary'], $personal['salary_currency']);
+        $data['personal'] = $personal;
+
+        return response()->json([
+            'profile' => [
+                'slug' => $profile->slug,
+                'is_public' => true,
+                'data' => $data,
+                'avatar' => SharedPhoto::read($profile->user) ?? $profile->avatar,
+            ],
+        ]);
+    }
+
+    // ---------------------------------------------------------------
+
+    private function rules(): array
+    {
+        $rules = [
+            'is_public' => ['sometimes', 'boolean'],
+            'data' => ['required', 'array'],
+            'data.name' => ['required', 'string', 'min:2', 'max:100'],
+            'data.headline' => ['nullable', 'string', 'max:120'],
+            'data.location' => ['nullable', 'string', 'max:120'],
+            'data.summary' => ['nullable', 'string', 'max:3000'],
+
+            'data.personal' => ['nullable', 'array'],
+            'data.personal.birth_date' => ['nullable', 'date', 'before:today'],
+            'data.personal.nationality' => ['nullable', 'string', 'max:60'],
+            'data.personal.gender' => ['nullable', 'in:male,female'],
+            'data.personal.marital_status' => ['nullable', 'in:single,married,divorced,widowed'],
+            'data.personal.expected_salary' => ['nullable', 'integer', 'min:0', 'max:100000000'],
+            'data.personal.salary_currency' => ['nullable', 'in:EGP,USD,SAR,AED,EUR'],
+
+            'data.links' => ['nullable', 'array', 'max:8'],
+            'data.links.*.type' => ['required', 'in:linkedin,github,website,twitter,facebook,behance,email,phone'],
+            'data.links.*.value' => ['required', 'string', 'max:200'],
+
+            'data.skills' => ['nullable', 'array', 'max:60'],
+            'data.skills.*' => ['string', 'max:40'],
+            'data.interests' => ['nullable', 'array', 'max:20'],
+            'data.interests.*' => ['string', 'max:40'],
+        ];
+
+        foreach (self::LISTS as $list => $fields) {
+            $rules["data.$list"] = ['nullable', 'array', 'max:30'];
+            $rules["data.$list.*.id"] = ['required', 'string', 'max:40'];
+            foreach ($fields as $field => $rule) {
+                $rules["data.$list.*.$field"] = $rule;
+            }
+        }
+
+        return $rules;
+    }
+
+    private function ensure(User $user): Profile
+    {
+        return Profile::firstOrCreate(
+            ['user_id' => $user->id],
+            [
+                'slug' => $this->makeSlug($user->name),
+                'is_public' => true,
+                'data' => ['name' => $user->name],
+            ]
+        );
+    }
+
+    private function makeSlug(string $name): string
+    {
+        $base = Str::limit(Str::slug($name) ?: 'user', 40, '');
+        do {
+            $slug = $base . '-' . Str::lower(Str::random(6));
+        } while (Profile::where('slug', $slug)->exists());
+
+        return $slug;
+    }
+
+    private function present(Profile $p, ?User $user = null): array
+    {
+        return [
+            'slug' => $p->slug,
+            'is_public' => $p->is_public,
+            'data' => $p->data ?? [],
+            'avatar' => SharedPhoto::read($user) ?? $p->avatar,
+        ];
+    }
+}
+
+##### jobs-backend/routes/profile_api.php
+<?php
+
+use App\Http\Controllers\ProfileController;
+use Illuminate\Support\Facades\Route;
+
+// Loaded from routes/api.php (so every URL here starts with /api).
+Route::prefix('profile')->group(function () {
+    Route::get('/public/{slug}', [ProfileController::class, 'publicShow'])->middleware('throttle:60,1');
+
+    Route::middleware('auth:sanctum')->group(function () {
+        Route::get('/', [ProfileController::class, 'show']);
+        Route::put('/', [ProfileController::class, 'update'])->middleware('throttle:60,1');
+        Route::put('/avatar', [ProfileController::class, 'avatar'])->middleware('throttle:20,1');
+    });
+});
+
+##### AccountProfileController update() + payload()
+    public function update(Request $request): JsonResponse
+    {
+        $number = $request->input('national_number');
+        if (is_string($number)) {
+            $request->merge(['national_number' => strtoupper(preg_replace('/[\s\-]+/', '', $number))]);
+        }
+
+        $data = $request->validate([
+            'name' => ['sometimes', 'required', 'string', 'max:80'],
+            'phone' => ['nullable', 'string', 'max:32', 'regex:/^\+?[0-9 ()\-]{6,32}$/'],
+            'headline' => ['nullable', 'string', 'max:120'],
+            'location' => ['nullable', 'string', 'max:120'],
+            'summary' => ['nullable', 'string', 'max:2000'],
+            'skills' => ['nullable', 'array', 'max:50'],
+            'skills.*' => ['string', 'max:40'],
+            'birth_date' => ['nullable', 'date_format:Y-m-d', 'after:1899-12-31', 'before:today'],
+            'national_number' => ['nullable', 'string', 'regex:/^[A-Z0-9]{6,20}$/'],
+            'clear_national_number' => ['nullable', 'boolean'],
+        ], [
+            'phone.regex' => 'Enter a valid phone number.',
+            'national_number.regex' => 'Use 6 to 20 letters or digits, without symbols.',
+        ]);
+
+        $user = $request->user();
+        $fill = [];
+
+        foreach (['name', 'phone', 'headline', 'location', 'summary'] as $field) {
+            if (array_key_exists($field, $data)) {
+                $value = is_string($data[$field]) ? trim($data[$field]) : $data[$field];
+                $fill[$field] = $value === '' ? null : $value;
+            }
+        }
+        if (array_key_exists('skills', $data)) {
+            $skills = collect($data['skills'] ?? [])->map(fn ($s) => trim($s))->filter()->unique(fn ($s) => mb_strtolower($s))->values()->all();
+            $fill['skills'] = $skills ?: null;
+        }
+
+        $birth = array_key_exists('birth_date', $data) ? ($data['birth_date'] ?: null) : $user->birth_date?->format('Y-m-d');
+
+        if (!empty($data['clear_national_number'])) {
+            $fill['national_number'] = null;
+        } elseif (!empty($data['national_number'])) {
+            $number = $data['national_number'];
+            if (preg_match('/^\d{14}$/', $number)) {
+                $derived = CvParser::birthFromNationalNumber($number);
+                if (!$derived) {
+                    throw ValidationException::withMessages(['national_number' => ['This is not a valid 14-digit national number.']]);
+                }
+                if ($birth && $birth !== $derived) {
+                    throw ValidationException::withMessages(['birth_date' => ['The birth date does not match the national number.']]);
+                }
+                $birth ??= $derived;
+            }
+            $fill['national_number'] = $number;
+        }
+
+        if (array_key_exists('birth_date', $data) || ($fill['national_number'] ?? null)) {
+            $fill['birth_date'] = $birth;
+        }
+
+        $user->forceFill($fill)->save();
+
+        return response()->json(['profile' => $this->payload($user->fresh())]);
+    }
+    private function payload(User $user): array
+    {
+        $number = $user->national_number;
+
+        return [
+            'id' => $user->id,
+            'name' => $user->name,
+            'email' => $user->email,
+            'phone' => $user->phone,
+            'headline' => $user->headline,
+            'location' => $user->location,
+            'summary' => $user->summary,
+            'skills' => $user->skills ?? [],
+            'birth_date' => $user->birth_date?->format('Y-m-d'),
+            'has_national_number' => (bool) $number,
+            'national_number_masked' => $number ? str_repeat('•', max(strlen($number) - 4, 0)) . substr($number, -4) : null,
+            'has_photo' => (bool) $user->photo_path,
+            'photo_version' => $user->photo_path ? substr(md5($user->photo_path), 0, 8) : null,
+            'has_cv' => (bool) $user->cv_path,
+            'cv_name' => $user->cv_name,
+            'cv_uploaded_at' => $user->cv_uploaded_at?->toIso8601String(),
+        ];
+    }
+
+##### jobs-frontend/app/layout.js
+import './globals.css';
+import './theme.css';
+import Link from 'next/link';
+import { Inter, Space_Grotesk } from 'next/font/google';
+import { BRAND } from '../lib/brand';
+import { LogoMark } from '../components/Logo';
+import UserMenu from '../components/UserMenu';
+import ThemeToggle from '../components/ThemeToggle';
+
+const body = Inter({ subsets: ['latin'], variable: '--font-body', display: 'swap' });
+const display = Space_Grotesk({ subsets: ['latin'], variable: '--font-display', display: 'swap' });
+
+const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000';
+const DEFAULT_TITLE = `${BRAND.name}: ${BRAND.tagline} Search jobs from every platform`;
+
+export const metadata = {
+  metadataBase: new URL(SITE_URL),
+  title: { default: DEFAULT_TITLE, template: `%s | ${BRAND.name}` },
+  description: BRAND.description,
+  applicationName: BRAND.name,
+  openGraph: {
+    type: 'website',
+    siteName: BRAND.name,
+    title: DEFAULT_TITLE,
+    description: BRAND.description,
+    url: '/',
+  },
+  twitter: { card: 'summary_large_image' },
+  robots: { index: true, follow: true },
+};
+
+export const viewport = {
+  themeColor: [
+    { media: '(prefers-color-scheme: dark)', color: '#080c1a' },
+    { media: '(prefers-color-scheme: light)', color: '#f6f7fb' },
+  ],
+  colorScheme: 'dark light',
+};
+
+const organization = {
+  '@context': 'https://schema.org',
+  '@type': 'Organization',
+  name: BRAND.name,
+  url: SITE_URL,
+  logo: `${SITE_URL}/icon.svg`,
+  description: BRAND.description,
+};
+
+// Runs before first paint so there is no flash of the wrong theme.
+// Saved choice wins; otherwise follow the operating system.
+const THEME_INIT = `(function(){try{var t=localStorage.getItem('theme');if(t!=='light'&&t!=='dark'){t=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark'}var r=document.documentElement;r.dataset.theme=t;r.style.colorScheme=t}catch(e){document.documentElement.dataset.theme='dark'}})();`;
+
+export default function RootLayout({ children }) {
+  return (
+    <html lang="en" data-scroll-behavior="smooth" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT }} />
+      </head>
+      <body className={`${body.variable} ${display.variable}`}>
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(organization).replace(/</g, '\\u003c') }}
+        />
+        <a className="skip" href="#main">Skip to content</a>
+        <header className="site-header">
+          <div className="wrap">
+            <Link href="/" className="brand" aria-label={`${BRAND.name} home`}>
+              <span className="brand-mark"><LogoMark /></span>
+              <span>{BRAND.parts[0]}<b>{BRAND.parts[1]}</b></span>
+            </Link>
+            <nav className="nav" aria-label="Main">
+              <Link href="/?remote=1" prefetch={false}>Remote jobs</Link>
+              <Link href="/?posted=24h" prefetch={false}>New today</Link>
+            </nav>
+            <div className="header-actions">
+              <ThemeToggle />
+              <UserMenu />
+            </div>
+          </div>
+        </header>
+        {children}
+        <footer className="site-footer">
+          <div className="wrap">
+            <p>
+              © {new Date().getFullYear()} {BRAND.name}. Listings are collected from public sources and licensed
+              data providers; you apply on the original site.
+            </p>
+          </div>
+        </footer>
+      </body>
+    </html>
+  );
+}
+
+##### install_i18n_theme.py (first 120 lines)
+#!/usr/bin/env python3
+"""
+Hirelume: language toggle (English / Arabic, RTL) + light/dark theme toggle.
+
+Run from the project root (the folder containing jobs-backend and jobs-frontend):
+
+    python3 install_i18n_theme.py
+
+FRONTEND
+  * cookie-based language (hirelume_lang) with a header toggle; <html lang dir>
+  * every user-facing string moved into lib/i18n/dictionaries/{en,ar}.js
+  * RTL layout for Arabic (logical CSS properties, Arabic font)
+  * light/dark theme (hirelume_theme cookie, follows the system until chosen),
+    sun/moon toggle, one consolidated globals.css
+
+BACKEND
+  * validation messages, auth errors and chat replies follow the site language
+    (X-Locale header, lang/ar.json, lang/ar/validation.php)
+  * the chatbot ANSWERS in the website language, whatever language the user types in
+
+Replaced files are backed up as <name>.prepatch (only the first time).
+"""
+import pathlib
+import shutil
+import sys
+
+ROOT = pathlib.Path(".")
+BACK = ROOT / "jobs-backend"
+FRONT = ROOT / "jobs-frontend"
+
+if not (BACK / "artisan").exists() or not (FRONT / "app" / "layout.js").exists():
+    sys.exit("Run this from the project root (the folder that contains jobs-backend and jobs-frontend).")
+
+if not (BACK / "app/Services/Chat/JobAssistant.php").exists():
+    sys.exit("Run install_chatbot_openai.py first (JobAssistant.php is missing).")
+
+FILES = {}
+
+# =====================================================================
+# FRONTEND: i18n core
+# =====================================================================
+
+FILES[FRONT / "lib/i18n/config.js"] = r'''export const LOCALES = ['en', 'ar'];
+export const DEFAULT_LOCALE = 'en';
+export const LOCALE_COOKIE = 'hirelume_lang';
+export const THEME_COOKIE = 'hirelume_theme';
+export const DIRECTION = { en: 'ltr', ar: 'rtl' };
+
+// Arabic uses Latin digits so numbers match the job data.
+export const INTL = { en: 'en-US', ar: 'ar-u-nu-latn' };
+
+export const isLocale = (value) => LOCALES.includes(value);
+'''
+
+FILES[FRONT / "lib/i18n/translate.js"] = r'''import { INTL, DEFAULT_LOCALE } from './config';
+
+/**
+ * Builds a t(key, vars) function.
+ *  - {name} placeholders are replaced; numbers are formatted for the locale.
+ *  - When vars.count is a number, key.zero/one/two/few/many/other is chosen with Intl.PluralRules.
+ */
+export function createT(locale, messages) {
+  const intl = INTL[locale] || INTL[DEFAULT_LOCALE];
+  const numbers = new Intl.NumberFormat(intl);
+  const plurals = new Intl.PluralRules(intl);
+
+  function pick(key, vars) {
+    if (vars && typeof vars.count === 'number') {
+      const category = plurals.select(vars.count);
+      const plural = messages[`${key}.${category}`] ?? messages[`${key}.other`];
+      if (plural !== undefined) return plural;
+    }
+    return messages[key] ?? key;
+  }
+
+  return function t(key, vars) {
+    const template = pick(key, vars);
+    if (!vars) return template;
+    return template.replace(/\{(\w+)\}/g, (match, name) => {
+      if (!(name in vars)) return match;
+      const value = vars[name];
+      return typeof value === 'number' ? numbers.format(value) : String(value);
+    });
+  };
+}
+'''
+
+FILES[FRONT / "lib/i18n/server.js"] = r'''import { cache } from 'react';
+import { cookies, headers } from 'next/headers';
+import { DEFAULT_LOCALE, LOCALE_COOKIE, isLocale } from './config';
+import { createT } from './translate';
+import en from './dictionaries/en';
+import ar from './dictionaries/ar';
+
+const DICTIONARIES = { en, ar };
+
+/** Saved choice first, then the browser language, then English. Crawlers get English. */
+export const getLocale = cache(async () => {
+  const jar = await cookies();
+  const saved = jar.get(LOCALE_COOKIE)?.value;
+  if (isLocale(saved)) return saved;
+
+  const accept = (await headers()).get('accept-language') || '';
+  return /^\s*ar\b/i.test(accept) ? 'ar' : DEFAULT_LOCALE;
+});
+
+/** English fills any key the other language does not have. */
+export function messagesFor(locale) {
+  return { ...en, ...(DICTIONARIES[locale] || {}) };
+}
+
+export const getT = cache(async () => {
+  const locale = await getLocale();
+  return createT(locale, messagesFor(locale));
+});
+'''
+
+FILES[FRONT / "lib/i18n/dictionaries/en.js"] = r'''const en = {
+  // layout
+  'skip': 'Skip to content',
+
+##### files that mention language / RTL / translations
+jobs-frontend/app/account/page.js
+jobs-frontend/app/p/[slug]/page.js
+jobs-frontend/app/globals.css
+jobs-frontend/app/layout.js
+jobs-frontend/app/page.js
+jobs-frontend/app/profile/page.js
+jobs-frontend/components/FilterSidebar.js
+jobs-frontend/components/Counter.js
+jobs-frontend/components/profile/ProfileEditor.js
+jobs-frontend/components/profile/ShareMenu.js
+jobs-frontend/components/profile/SkillChips.js
+jobs-frontend/components/profile/RevealNumber.js
+jobs-frontend/components/profile/Editors.js
+jobs-frontend/components/profile/profile.css
+jobs-frontend/components/ProfileImageModal.js
+jobs-frontend/components/chat/ChatWidget.js
+jobs-frontend/lib/profile-format.js
+jobs-frontend/lib/profile.js
+
+##### files containing Arabic text
+jobs-frontend/app/p/[slug]/page.js
+jobs-frontend/app/profile/page.js
+jobs-frontend/app/auth/profile-actions.js
+jobs-frontend/components/profile/ShareMenu.js
+jobs-frontend/components/profile/ProfileView.js
+jobs-frontend/components/profile/AccountPhotoBridge.js
+jobs-frontend/components/profile/Editors.js
+jobs-frontend/components/profile/Modal.js
+jobs-frontend/components/ProfileImageModal.js
+jobs-frontend/components/chat/i18n.js
+jobs-frontend/lib/profile.js
+
+##### css files
+jobs-frontend/app/brand.css
+jobs-frontend/app/globals.css
+jobs-frontend/app/theme.css
+jobs-frontend/components/profile-image-modal.css

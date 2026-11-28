@@ -3,6 +3,8 @@
 import { useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Avatar from './Avatar';
+import SkillChips from './SkillChips';
+import ReadingOverlay, { FoundCard } from './ReadingOverlay';
 
 const API = '/profile-api/account-profile';
 const MAX_PHOTO = 3 * 1024 * 1024;
@@ -53,6 +55,25 @@ export default function ProfileEditor({ initial }) {
   const [busy, setBusy] = useState('');
   const photoInput = useRef(null);
   const cvInput = useRef(null);
+  const [scan, setScan] = useState({ open: false, step: 0, file: '', phase: 'idle' });
+  const [found, setFound] = useState(null);
+  const [landed, setLanded] = useState({});
+
+  /** Shows the "reading your CV" overlay while `task` runs (min ~4s so people feel it being read). */
+  async function reading(fileName, task) {
+    const STEPS = 6;
+    let i = 0;
+    setScan({ open: true, step: 0, file: fileName, phase: 'run' });
+    const tick = setInterval(() => { i = Math.min(i + 1, STEPS - 2); setScan((s) => ({ ...s, step: i })); }, 800);
+    const started = Date.now();
+    const result = await task();
+    await new Promise((r) => setTimeout(r, Math.max(0, 4200 - (Date.now() - started))));
+    clearInterval(tick);
+    setScan((s) => ({ ...s, step: STEPS, phase: 'done' }));
+    await new Promise((r) => setTimeout(r, 700));
+    setScan({ open: false, step: 0, file: '', phase: 'idle' });
+    return result;
+  }
 
   const say = (kind, text) => setNotice({ kind, text });
   const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
@@ -79,6 +100,8 @@ export default function ProfileEditor({ initial }) {
       if (added.length) { next.skills = [...existing, ...added].join(', '); filled.push(LABELS.skills); }
     }
     setForm(next);
+    setLanded({ t: Date.now(), idx: Object.fromEntries(Object.keys(next).filter((k) => next[k] !== form[k]).map((k, i) => [k, i])) });
+    setFound({ email: fields.email, experience: fields.experience, education: fields.education, languages: fields.languages, certifications: fields.certifications });
     say('ok', filled.length
       ? `Filled in from your CV: ${filled.join(', ')}. Review it, then press Save.`
       : 'Nothing new was found in your CV.');
@@ -110,7 +133,7 @@ export default function ProfileEditor({ initial }) {
     if (file.size > MAX_CV) return say('err', 'The CV must be 5 MB or smaller.');
     setBusy('cv'); say('', '');
     const body = new FormData(); body.append('cv', file);
-    const r = await call('/cv', { method: 'POST', body });
+    const r = await reading(file.name, () => call('/cv', { method: 'POST', body }));
     setBusy('');
     if (!r.ok) return r.message && say('err', r.message);
     setProfile(r.data.profile); router.refresh();
@@ -119,7 +142,7 @@ export default function ProfileEditor({ initial }) {
 
   async function runAutofill() {
     setBusy('autofill'); say('', '');
-    const r = await call('/cv/autofill', { method: 'POST' });
+    const r = await reading(profile.cv_name || 'your CV', () => call('/cv/autofill', { method: 'POST' }));
     setBusy('');
     if (!r.ok) return r.message && say('err', r.message);
     applyAutofill(r.data.autofill);
@@ -159,7 +182,11 @@ export default function ProfileEditor({ initial }) {
   }
 
   const field = (id, label, props = {}, hint) => (
-    <div className="fld">
+    <div
+      className={`fld${landed.idx?.[id] !== undefined ? ' fld--landed' : ''}`}
+      key={`${id}-${landed.t || 0}`}
+      style={landed.idx?.[id] !== undefined ? { '--d': `${landed.idx[id] * 140}ms` } : undefined}
+    >
       <label htmlFor={id}>{label}</label>
       {props.as === 'textarea' ? (
         <textarea id={id} name={id} rows={4} maxLength={2000} value={form[id]} onChange={set(id)} aria-invalid={errors[id] ? 'true' : undefined} />
@@ -172,6 +199,7 @@ export default function ProfileEditor({ initial }) {
 
   return (
     <div className="pf-editor">
+      <ReadingOverlay {...scan} />
       <div className={`pf-notice ${notice.kind ? `pf-notice--${notice.kind}` : ''}`} role="status" aria-live="polite">{notice.text}</div>
       {profile.from_shared?.length > 0 && (
         <p className="hint">Pre-filled from your public profile: {profile.from_shared.join(', ')}. Press Save to keep them here.</p>
@@ -217,6 +245,7 @@ export default function ProfileEditor({ initial }) {
         <p className="hint">PDF or DOCX, up to 5 MB. We read your CV on our server to suggest answers. Nothing is saved until you press Save.</p>
       </section>
 
+      {found && <FoundCard found={found} />}
       <form className="pf-card pf-form" onSubmit={save} noValidate aria-labelledby="ed-details">
         <h2 id="ed-details">Your details</h2>
         {field('name', 'Full name', { autoComplete: 'name', maxLength: 80, required: true })}
@@ -242,7 +271,7 @@ export default function ProfileEditor({ initial }) {
           )}
         </div>
 
-        {field('skills', 'Skills', { maxLength: 800, placeholder: 'PHP, Laravel, SQL' }, 'Separate skills with commas.')}
+        <SkillChips value={form.skills} onChange={(v) => setForm((f) => ({ ...f, skills: v }))} error={errors.skills} />
         {field('summary', 'About you', { as: 'textarea' })}
 
         <button type="submit" className="auth-submit" disabled={busy === 'save'}>{busy === 'save' ? 'Saving...' : 'Save profile'}</button>

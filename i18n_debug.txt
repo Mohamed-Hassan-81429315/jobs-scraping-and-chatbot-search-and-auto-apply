@@ -1,0 +1,1561 @@
+##### i18n present?
+ls: cannot access 'jobs-frontend/lib/i18n': No such file or directory
+jobs-frontend/components:
+ActiveFilters.js
+ActiveFilters.js.prepatch
+AuthCallout.js
+AuthForm.js
+AuthShell.js
+BrandLogo.js
+Counter.js
+FilterSidebar.js
+FilterSidebar.js.prepatch
+FiltersToggle.js
+JobCard.js
+JobCard.js.prepatch
+Logo.js
+Logo.js.prepatch
+LogoutButton.js
+Pagination.js
+ProfileImageModal.js
+ProfileImageModal.js.prepatch
+SearchPanel.js
+SearchPanel.js.prepatch
+SiteFooter.js
+SiteHeader.js
+ThemeToggle.js
+ThemeToggle.js.prepatch
+UserMenu.js
+UserMenu.js.bak8
+UserMenu.js.fix4
+UserMenu.js.prefix
+UserMenu.js.prepatch
+auth
+chat
+profile
+profile-image-modal.css
+profile-image-modal.css.prepatch
+ui
+
+##### jobs-frontend/app/page.js
+import Link from 'next/link';
+import { getJobs, getStats } from '../lib/server-api';
+import { normalize, buildHref, headline, hasFilters } from '../lib/params';
+import { TRENDING } from '../lib/trending';
+import { BRAND } from '../lib/brand';
+import { PLATFORMS } from '../lib/platforms';
+import SearchPanel from '../components/SearchPanel';
+import FiltersToggle from '../components/FiltersToggle';
+import FilterSidebar from '../components/FilterSidebar';
+import ActiveFilters from '../components/ActiveFilters';
+import JobCard from '../components/JobCard';
+import Pagination from '../components/Pagination';
+import { getUser } from '../lib/auth';
+import LoginView from '../components/auth/LoginView';
+
+const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000';
+
+export async function generateMetadata({ searchParams }) {
+  const sp = await searchParams;
+
+  // Visitors who are not logged in see the login screen at "/".
+  if (!(await getUser())) {
+    return {
+      title: 'Log in or create your account',
+      alternates: { canonical: '/' },
+      robots: { index: true, follow: true },
+    };
+  }
+
+  const p = normalize(sp);
+
+  // A saved conversation (?chat=ID) or a fresh chat (?new=...) is private: never index it.
+  if (sp?.chat || sp?.new) {
+    return { alternates: { canonical: '/' }, robots: { index: false, follow: false } };
+  }
+
+  if (!hasFilters(p) && p.page === 1 && !p.sort) {
+    return { alternates: { canonical: '/' } };
+  }
+
+  // Index search pages with at most one facet; keep the rest out of the index.
+  const facetCount = [p.location, p.company, p.source, p.remote].filter(Boolean).length;
+  const noindex = p.page > 1 || Boolean(p.sort) || Boolean(p.posted) || facetCount > 1;
+
+  const canonical = buildHref({
+    q: p.q, location: p.location, company: p.company, source: p.source, remote: p.remote,
+  });
+  const base = headline(p);
+  const title = p.page > 1 ? `${base} (page ${p.page})` : base;
+  const description = `Browse ${base.toLowerCase()} collected from multiple job platforms. Filter by location, company and date posted, then apply on the original site.`;
+
+  return {
+    title,
+    description,
+    alternates: { canonical },
+    robots: { index: !noindex, follow: true },
+    openGraph: { title, description, url: canonical, type: 'website' },
+  };
+}
+
+export default async function Home({ searchParams }) {
+  const sp = await searchParams;
+
+  // Login is the front door: guests get the login screen, logged-in users get the job search.
+  if (!(await getUser())) return <LoginView params={sp} />;
+
+  const p = normalize(sp);
+
+  let stats = null;
+  let data = null;
+  let failed = false;
+
+  try {
+    [stats, data] = await Promise.all([getStats(), getJobs(p)]);
+  } catch {
+    failed = true;
+  }
+
+  const facets = {
+    sources: data?.facets?.sources ?? (stats?.by_source ?? []).map((s) => ({ key: s.name, count: s.count })),
+    locations: data?.facets?.locations ?? [],
+    companies: data?.facets?.companies ?? [],
+    posted: data?.facets?.posted ?? {},
+    remote: data?.facets?.remote ?? 0,
+  };
+
+  const total = data?.total ?? 0;
+  const jobs = data?.data ?? [];
+  const filtered = hasFilters(p);
+  const activeCount = [p.location, p.company, p.source, p.posted, p.remote].filter(Boolean).length;
+  const counts = Object.fromEntries((stats?.by_source ?? []).map((s) => [s.name, s.count]));
+  const effectiveSort = p.sort || (p.q ? 'relevance' : 'newest');
+  const perPage = data?.per_page ?? 12;
+
+  const jsonLd = {
+    '@context': 'https://schema.org',
+    '@graph': [
+      {
+        '@type': 'WebSite',
+        '@id': `${SITE_URL}/#website`,
+        url: SITE_URL,
+        name: BRAND.name,
+        potentialAction: {
+          '@type': 'SearchAction',
+          target: { '@type': 'EntryPoint', urlTemplate: `${SITE_URL}/?q={search_term_string}` },
+          'query-input': 'required name=search_term_string',
+        },
+      },
+      ...(jobs.length
+        ? [{
+            '@type': 'ItemList',
+            itemListElement: jobs.map((j, i) => ({
+              '@type': 'ListItem',
+              position: (p.page - 1) * perPage + i + 1,
+              url: j.url,
+              name: `${j.title} at ${j.company}`,
+            })),
+          }]
+        : []),
+    ],
+  };
+
+  return (
+    <main id="main">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd).replace(/</g, '\\u003c') }}
+      />
+
+      <section className="hero wrap" aria-labelledby="page-title">
+        <p className="eyebrow">Job search engine</p>
+        <h1 id="page-title">
+          {filtered ? headline(p) : <>Find your next role. <em>Every platform, one search.</em></>}
+        </h1>
+        <p className="sub">
+          Search openings collected from many job platforms, filter them like a pro, and apply on the original site.
+        </p>
+
+        <SearchPanel params={p} />
+
+        <ul className="trending" aria-label="Popular searches">
+          <li><span>Trending:</span></li>
+          {TRENDING.slice(0, 6).map((t) => (
+            <li key={t}>
+              <Link href={buildHref({}, { q: t })} prefetch={false}>{t}</Link>
+            </li>
+          ))}
+        </ul>
+
+        {stats && (
+          <ul className="stats" aria-label="Database statistics">
+            <li><strong>{stats.total_jobs.toLocaleString('en-US')}</strong><span>jobs</span></li>
+            <li><strong>{stats.total_companies.toLocaleString('en-US')}</strong><span>companies</span></li>
+            <li><strong>{stats.by_source.length}</strong><span>platforms</span></li>
+          </ul>
+        )}
+      </section>
+
+      <section className="platforms wrap" aria-labelledby="platforms-title">
+        <h2 id="platforms-title">Platforms we search</h2>
+        <ul>
+          {PLATFORMS.map((pl) => {
+            const n = counts[pl.key] || 0;
+            return (
+              <li key={pl.key}>
+                {n > 0 ? (
+                  <Link href={buildHref({}, { source: pl.key })} prefetch={false} className="plat">
+                    {pl.label} <em>{n.toLocaleString('en-US')}</em>
+                  </Link>
+                ) : (
+                  <span className="plat off" title="No jobs collected yet">{pl.label}</span>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+
+      <div id="results" className="results-layout wrap" tabIndex={-1}>
+        <FiltersToggle activeCount={activeCount}>
+          <FilterSidebar params={p} facets={facets} />
+        </FiltersToggle>
+
+        <section className="results-main" aria-labelledby="results-title">
+          <div className="results-head">
+            <h2 id="results-title">
+              {failed ? 'Jobs' : `${total.toLocaleString('en-US')} ${total === 1 ? 'job' : 'jobs'} found`}
+            </h2>
+            {!failed && total > 0 && (
+              <nav className="sort" aria-label="Sort results">
+                {p.q && (
+                  <Link
+                    href={buildHref(p, { sort: 'relevance' })}
+                    aria-current={effectiveSort === 'relevance' ? 'true' : undefined}
+                    prefetch={false}
+                    scroll={false}
+                  >
+                    Best match
+                  </Link>
+                )}
+                <Link
+                  href={buildHref(p, { sort: 'newest' })}
+                  aria-current={effectiveSort === 'newest' ? 'true' : undefined}
+                  prefetch={false}
+                  scroll={false}
+                >
+                  Newest
+                </Link>
+              </nav>
+            )}
+          </div>
+
+          <ActiveFilters params={p} />
+
+          {failed && (
+            <div className="empty" role="alert">
+              <h3>We couldn’t load jobs right now</h3>
+              <p>The search service isn’t responding. Please try again in a moment.</p>
+              <Link className="btn-link" href={buildHref(p, {})} prefetch={false}>Try again</Link>
+            </div>
+          )}
+
+          {!failed && total === 0 && (
+            <div className="empty">
+              <h3>No jobs match your search</h3>
+              <p>Try fewer words, check the spelling, or remove a filter.</p>
+              <ul className="trending">
+                {TRENDING.slice(0, 5).map((t) => (
+                  <li key={t}><Link href={buildHref({}, { q: t })} prefetch={false}>{t}</Link></li>
+                ))}
+              </ul>
+              <Link className="btn-link" href="/" prefetch={false}>Clear all filters</Link>
+            </div>
+          )}
+
+          {jobs.length > 0 && (
+            <div className="grid">
+              {jobs.map((job) => <JobCard key={job.id} job={job} />)}
+            </div>
+          )}
+
+          {data && <Pagination params={p} current={data.current_page} last={data.last_page} />}
+        </section>
+      </div>
+    </main>
+  );
+}
+##### jobs-frontend/components/UserMenu.js
+import Link from 'next/link';
+import { api, getToken, getUser } from '../lib/auth';
+import { logoutAction } from '../app/auth/actions';
+
+export default async function UserMenu() {
+  const user = await getUser();
+
+  if (!user) {
+    return (
+      <div className="header-right">
+        <Link href="/login" className="btn-ghost" prefetch={false}>Log in</Link>
+        <Link href="/register" className="btn-solid" prefetch={false}>Sign up</Link>
+      </div>
+    );
+  }
+
+  const initial = (user.name || user.email || '?').trim().charAt(0).toUpperCase();
+
+  // Photo uploaded on /account/profile wins; otherwise the photo saved on /profile.
+  let photoSrc = null;
+  try {
+    const token = await getToken();
+    if (token) {
+      const [acc, shared] = await Promise.all([
+        api('/account-profile', { token }),
+        api('/profile', { token }),
+      ]);
+      const a = acc.ok ? acc.data?.profile : null;
+      const sp = shared.ok ? shared.data?.profile : null;
+      if (a?.has_photo) photoSrc = `/profile-api/account-profile/photo?v=${a.photo_version ?? 0}`;
+      else if (sp?.avatar) photoSrc = `/profile-avatar?v=${sp.avatar.length}`;
+    }
+  } catch {
+    photoSrc = null;
+  }
+
+  return (
+    <details className="usermenu">
+      <summary aria-label="Account menu">
+        {photoSrc ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img className="avatar" src={photoSrc} alt="" style={{ objectFit: 'cover', borderRadius: '50%' }} />
+        ) : (
+          <span className="avatar" aria-hidden="true">{initial}</span>
+        )}
+        <span className="uname">{user.name}</span>
+      </summary>
+      <div className="usermenu-panel">
+        <p className="who">{user.email}</p>
+        <Link href="/profile" prefetch={false}>My profile</Link>
+        <Link href="/account/profile" prefetch={false}>Photo, CV &amp; ID</Link>
+        <Link href="/account/password" prefetch={false}>Change password</Link>
+        <form action={logoutAction}>
+          <button type="submit">Log out</button>
+        </form>
+      </div>
+    </details>
+  );
+}
+
+##### jobs-frontend/components/ThemeToggle.js
+"use client";
+
+import { useEffect, useState } from 'react';
+
+const KEY = 'theme';
+
+function apply(theme) {
+  const root = document.documentElement;
+  root.dataset.theme = theme;
+  root.style.colorScheme = theme;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', theme === 'dark' ? '#080c1a' : '#f6f7fb');
+}
+
+export default function ThemeToggle() {
+  const [theme, setTheme] = useState(null); // null until mounted (avoids hydration mismatch)
+
+  useEffect(() => {
+    setTheme(document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
+
+    // Follow the OS only while the user has not chosen manually.
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onSystem = (e) => {
+      let saved = null;
+      try { saved = localStorage.getItem(KEY); } catch {}
+      if (saved === 'light' || saved === 'dark') return;
+      const next = e.matches ? 'dark' : 'light';
+      apply(next);
+      setTheme(next);
+    };
+    mq.addEventListener('change', onSystem);
+
+    // Keep multiple tabs in sync.
+    const onStorage = (e) => {
+      if (e.key === KEY && (e.newValue === 'light' || e.newValue === 'dark')) {
+        apply(e.newValue);
+        setTheme(e.newValue);
+      }
+    };
+    window.addEventListener('storage', onStorage);
+
+    return () => {
+      mq.removeEventListener('change', onSystem);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+
+  function toggle(e) {
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    try { localStorage.setItem(KEY, next); } catch {}
+
+    const commit = () => { apply(next); setTheme(next); };
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    if (!document.startViewTransition || reduce) {
+      commit();
+      return;
+    }
+
+    // Circular reveal that grows from the button.
+    const r = e.currentTarget.getBoundingClientRect();
+    const x = r.left + r.width / 2;
+    const y = r.top + r.height / 2;
+    const radius = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+
+    const t = document.startViewTransition(commit);
+    t.ready.then(() => {
+      document.documentElement.animate(
+        { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`] },
+        { duration: 520, easing: 'cubic-bezier(.4, 0, .2, 1)', pseudoElement: '::view-transition-new(root)' }
+      );
+    }).catch(() => {});
+  }
+
+  const isDark = theme === 'dark';
+  const label = theme === null ? 'Toggle theme' : isDark ? 'Switch to light mode' : 'Switch to dark mode';
+
+  return (
+    <button
+      type="button"
+      className="theme-toggle"
+      onClick={toggle}
+      aria-label={label}
+      title={label}
+      aria-pressed={theme === null ? undefined : isDark}
+    >
+      <svg className="theme-ico" viewBox="0 0 24 24" aria-hidden="true">
+        <defs>
+          <mask id="theme-moon-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+            <rect width="24" height="24" fill="#fff" />
+            <circle className="moon-cut" cx="12" cy="12" r="7" fill="#000" />
+          </mask>
+        </defs>
+        <g mask="url(#theme-moon-mask)">
+          <circle className="sun-core" cx="12" cy="12" r="5" fill="currentColor" />
+        </g>
+        <g className="sun-rays" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+          <path d="M12 1.5v2.2" />
+          <path d="M12 20.3v2.2" />
+          <path d="M1.5 12h2.2" />
+          <path d="M20.3 12h2.2" />
+          <path d="M4.6 4.6l1.6 1.6" />
+          <path d="M17.8 17.8l1.6 1.6" />
+          <path d="M4.6 19.4l1.6-1.6" />
+          <path d="M17.8 6.2l1.6-1.6" />
+        </g>
+      </svg>
+    </button>
+  );
+}
+
+##### jobs-frontend/components/FilterSidebar.js
+import Link from 'next/link';
+import { buildHref } from '../lib/params';
+import { platformLabel } from '../lib/platforms';
+
+function Option({ href, label, count, selected, cap }) {
+  return (
+    <li>
+      <Link
+        href={href}
+        className={selected ? 'opt selected' : 'opt'}
+        aria-current={selected ? 'true' : undefined}
+        prefetch={false}
+        scroll={false}
+      >
+        <span className="box" aria-hidden="true">{selected ? '✓' : ''}</span>
+        <span className={cap ? 'opt-label cap' : 'opt-label'}>{label}</span>
+        {typeof count === 'number' && <span className="opt-count">{count.toLocaleString('en-US')}</span>}
+      </Link>
+    </li>
+  );
+}
+
+function withSelected(list, selected) {
+  if (!selected || list.some((i) => i.key === selected)) return list;
+  return [{ key: selected, count: undefined }, ...list];
+}
+
+const POSTED = [
+  ['24h', 'Past 24 hours'],
+  ['7d', 'Past 7 days'],
+  ['30d', 'Past 30 days'],
+];
+
+export default function FilterSidebar({ params, facets }) {
+  const toggle = (key, value) => buildHref(params, { [key]: params[key] === value ? '' : value });
+  const sources = withSelected(facets.sources, params.source);
+  const locations = withSelected(facets.locations, params.location);
+  const companies = withSelected(facets.companies, params.company);
+
+  return (
+    <div className="filters">
+      <h2 className="sr">Filters</h2>
+
+      <section aria-labelledby="f-date">
+        <h3 id="f-date">Date posted</h3>
+        <ul>
+          <Option href={buildHref(params, { posted: '' })} label="Any time" selected={!params.posted} />
+          {POSTED.map(([key, label]) => (
+            <Option
+              key={key}
+              href={toggle('posted', key)}
+              label={label}
+              count={facets.posted?.[key]}
+              selected={params.posted === key}
+            />
+          ))}
+        </ul>
+      </section>
+
+      <section aria-labelledby="f-type">
+        <h3 id="f-type">Work type</h3>
+        <ul>
+          <Option
+            href={buildHref(params, { remote: params.remote ? '' : '1' })}
+            label="Remote only"
+            count={facets.remote}
+            selected={Boolean(params.remote)}
+          />
+        </ul>
+      </section>
+
+      {sources.length > 0 && (
+        <section aria-labelledby="f-source">
+          <h3 id="f-source">Platform</h3>
+          <ul>
+            {sources.map((s) => (
+              <Option key={s.key} href={toggle('source', s.key)} label={platformLabel(s.key)} count={s.count} selected={params.source === s.key} />
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {locations.length > 0 && (
+        <section aria-labelledby="f-location">
+          <h3 id="f-location">Location</h3>
+          <ul>
+            {locations.map((l) => (
+              <Option key={l.key} href={toggle('location', l.key)} label={l.key} count={l.count} selected={params.location === l.key} />
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {companies.length > 0 && (
+        <section aria-labelledby="f-company">
+          <h3 id="f-company">Company</h3>
+          <ul>
+            {companies.map((c) => (
+              <Option key={c.key} href={toggle('company', c.key)} label={c.key} count={c.count} selected={params.company === c.key} />
+            ))}
+          </ul>
+        </section>
+      )}
+    </div>
+  );
+}
+
+##### jobs-frontend/components/Counter.js
+'use client';
+import { useEffect, useState } from 'react';
+
+export default function Counter({ value = 0, duration = 1200 }) {
+  const [n, setN] = useState(0);
+
+  useEffect(() => {
+    let raf;
+    const start = performance.now();
+    const tick = (now) => {
+      const p = Math.min((now - start) / duration, 1);
+      setN(Math.floor(value * (1 - Math.pow(1 - p, 3))));
+      if (p < 1) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [value, duration]);
+
+  return <span>{n.toLocaleString()}</span>;
+}
+##### jobs-frontend/components/profile/Modal.js
+"use client";
+
+import { useEffect, useRef } from 'react';
+import Icon from './Icon';
+
+const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled])';
+
+export default function Modal({ title, onClose, onSubmit, busy = false, footer, children }) {
+  const ref = useRef(null);
+  const closeRef = useRef(onClose);
+  const busyRef = useRef(busy);
+  closeRef.current = onClose;
+  busyRef.current = busy;
+
+  useEffect(() => {
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const root = ref.current;
+    root?.querySelector('input:not([type=hidden]):not([type=checkbox]),select,textarea')?.focus();
+
+    const onKey = (e) => {
+      if (e.key === 'Escape' && !busyRef.current) { closeRef.current(); return; }
+      if (e.key !== 'Tab' || !root) return;
+      const items = [...root.querySelectorAll(FOCUSABLE)];
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.body.style.overflow = prev;
+    };
+  }, []);
+
+  const content = (
+    <>
+      <div className="pf-modal-body">{children}</div>
+      {footer && <div className="pf-modal-foot">{footer}</div>}
+    </>
+  );
+
+  return (
+    <div className="pf-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
+      <div className="pf-modal" role="dialog" aria-modal="true" aria-labelledby="pf-modal-title" ref={ref}>
+        <header className="pf-modal-head">
+          <h2 id="pf-modal-title">{title}</h2>
+          <button type="button" className="pf-icon-btn" onClick={onClose} disabled={busy} aria-label="إغلاق">
+            <Icon name="x" />
+          </button>
+        </header>
+        {onSubmit ? <form onSubmit={onSubmit} noValidate>{content}</form> : content}
+      </div>
+    </div>
+  );
+}
+
+##### jobs-frontend/components/profile/ShareMenu.js
+"use client";
+
+import { useEffect, useRef, useState } from 'react';
+import Icon from './Icon';
+import { BRAND } from '../../lib/brand';
+
+const enc = encodeURIComponent;
+
+export default function ShareMenu({ slug, name, headline, isPublic, canToggle = false, onTogglePublic }) {
+  const [open, setOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [origin, setOrigin] = useState('');
+  const [canNative, setCanNative] = useState(false);
+  const [toggling, setToggling] = useState(false);
+  const wrap = useRef(null);
+  const input = useRef(null);
+
+  useEffect(() => {
+    setOrigin(window.location.origin);
+    setCanNative(typeof navigator.share === 'function');
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e) => { if (!wrap.current?.contains(e.target)) setOpen(false); };
+    const onKey = (e) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  const url = origin && slug ? `${origin}/p/${slug}` : '';
+  const text = `${name}${headline ? ` — ${headline}` : ''} | ${BRAND.name}`;
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(url);
+    } catch {
+      input.current?.select();
+      document.execCommand('copy');
+    }
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  }
+
+  async function nativeShare() {
+    try { await navigator.share({ title: name, text, url }); } catch {}
+  }
+
+  async function toggle() {
+    setToggling(true);
+    try { await onTogglePublic?.(!isPublic); } finally { setToggling(false); }
+  }
+
+  const targets = [
+    { id: 'whatsapp', label: 'واتساب', glyph: 'W', color: '#25d366', href: `https://wa.me/?text=${enc(`${text} ${url}`)}` },
+    { id: 'linkedin', label: 'لينكدإن', glyph: 'in', color: '#0a66c2', href: `https://www.linkedin.com/sharing/share-offsite/?url=${enc(url)}` },
+    { id: 'facebook', label: 'فيسبوك', glyph: 'f', color: '#1877f2', href: `https://www.facebook.com/sharer/sharer.php?u=${enc(url)}` },
+    { id: 'x', label: 'إكس', glyph: 'X', color: '#111827', href: `https://twitter.com/intent/tweet?text=${enc(text)}&url=${enc(url)}` },
+    { id: 'telegram', label: 'تيليجرام', glyph: 'T', color: '#229ed9', href: `https://t.me/share/url?url=${enc(url)}&text=${enc(text)}` },
+    { id: 'email', label: 'البريد', icon: 'mail', color: '#6b7280', href: `mailto:?subject=${enc(text)}&body=${enc(url)}` },
+  ];
+
+  return (
+    <div className="pf-share" ref={wrap}>
+      <button
+        type="button"
+        className="pf-icon-btn"
+        onClick={() => setOpen((v) => !v)}
+        aria-label="مشاركة الملف الشخصي"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+      >
+        <Icon name="share" />
+      </button>
+
+      {open && (
+        <div className="pf-pop" role="dialog" aria-label="مشاركة الملف الشخصي">
+          <p className="pf-pop-title">مشاركة الملف الشخصي</p>
+
+          {isPublic ? (
+            <>
+              <div className="pf-copy">
+                <input ref={input} readOnly dir="ltr" value={url} onFocus={(e) => e.target.select()} aria-label="رابط الملف الشخصي" />
+                <button type="button" className={`pf-copy-btn${copied ? ' is-done' : ''}`} onClick={copy}>
+                  <Icon name={copied ? 'check' : 'copy'} size={16} />
+                  <span>{copied ? 'تم النسخ' : 'نسخ'}</span>
+                </button>
+              </div>
+
+              <ul className="pf-targets">
+                {targets.map((t) => (
+                  <li key={t.id}>
+                    <a href={t.href} target="_blank" rel="noopener noreferrer">
+                      <span className="pf-target-dot" style={{ background: t.color }}>
+                        {t.icon ? <Icon name={t.icon} size={16} /> : t.glyph}
+                      </span>
+                      {t.label}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+
+              {canNative && (
+                <button type="button" className="pf-pop-native" onClick={nativeShare}>مشاركة عبر التطبيقات…</button>
+              )}
+            </>
+          ) : (
+            <p className="pf-pop-note">ملفك الشخصي خاص حالياً. فعّل المشاركة العامة ليتمكن الآخرون من فتح الرابط.</p>
+          )}
+
+          {canToggle && (
+            <div className="pf-switch-row">
+              <span id="pf-public-label">{isPublic ? 'الملف عام عبر الرابط' : 'الملف خاص'}</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={isPublic}
+                aria-labelledby="pf-public-label"
+                className={`pf-switch${isPublic ? ' is-on' : ''}`}
+                onClick={toggle}
+                disabled={toggling}
+              >
+                <span />
+              </button>
+            </div>
+          )}
+          {canToggle && isPublic && (
+            <p className="pf-pop-hint">يرى الزائر اسمك وخبراتك ومهاراتك وروابطك. لا يظهر الراتب المتوقع ولا تاريخ الميلاد.</p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+##### jobs-frontend/components/profile/AccountPhotoBridge.js
+"use client";
+
+import { useEffect, useRef, useState } from 'react';
+import ProfileImageModal from '../ProfileImageModal';
+import { saveAvatarAction } from '../../app/auth/profile-actions';
+
+/**
+ * Mounted on /account/profile. It does not replace that page: it only takes over the clicks on the
+ * "Change photo" and "Remove" buttons inside the card titled "Photo", so they use the same photo editor
+ * and the same shared photo as /profile. CV upload, auto-fill and the details form are untouched.
+ */
+
+const CHANGE = /^(change|upload|add|edit)\s+(profile\s+)?(photo|picture|image)$/i;
+const REMOVE = /^(remove|delete)(\s+(profile\s+)?(photo|picture|image))?$/i;
+const TITLE = /^(profile\s+)?(photo|picture|image)$/i;
+const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
+
+/** The card (ancestor) whose title is "Photo", or null when the button is somewhere else. */
+function photoCard(el) {
+  let n = el.parentElement;
+  for (let i = 0; i < 10 && n && n !== document.body; i += 1, n = n.parentElement) {
+    const h = n.querySelector('h1,h2,h3,h4,legend');
+    if (h) return TITLE.test(norm(h.textContent)) ? n : null;
+    const first = n.firstElementChild;
+    if (first && TITLE.test(norm(first.textContent))) return n;
+  }
+  return null;
+}
+
+const blobToDataURL = (blob) =>
+  new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = () => reject(new Error('read'));
+    r.readAsDataURL(blob);
+  });
+
+async function imageToDataURL(src) {
+  try {
+    const res = await fetch(src, { credentials: 'same-origin' });
+    if (!res.ok) return null;
+    return await blobToDataURL(await res.blob());
+  } catch {
+    return null;
+  }
+}
+
+export default function AccountPhotoBridge() {
+  const [open, setOpen] = useState(false);
+  const [initial, setInitial] = useState(null);
+  const busy = useRef(false);
+
+  async function commit(dataUrl) {
+    const res = await saveAvatarAction(dataUrl);
+    if (!res.ok) throw new Error(res.error);
+    window.location.reload(); // the page, the header and /profile all read the same saved photo
+  }
+
+  useEffect(() => {
+    const onClick = (e) => {
+      const btn = e.target instanceof Element ? e.target.closest('button, label, a, [role="button"]') : null;
+      if (!btn) return;
+
+      const text = norm(btn.textContent);
+      const isChange = CHANGE.test(text);
+      const isRemove = REMOVE.test(text);
+      if (!isChange && !isRemove) return;
+
+      const card = photoCard(btn);
+      if (!card) return;
+
+      // Stop the page's own handler (and any file dialog) before it runs.
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      if (busy.current) return;
+
+      if (isChange) {
+        busy.current = true;
+        const img = card.querySelector('img');
+        const src = img ? img.currentSrc || img.src : null;
+        (src ? imageToDataURL(src) : Promise.resolve(null)).then((data) => {
+          setInitial(data);
+          setOpen(true);
+          busy.current = false;
+        });
+      } else if (window.confirm('حذف الصورة الشخصية؟')) {
+        busy.current = true;
+        commit(null).catch(() => {
+          busy.current = false;
+          window.alert('تعذر حذف الصورة. حاول مرة أخرى.');
+        });
+      }
+    };
+
+    document.addEventListener('click', onClick, true);
+    return () => document.removeEventListener('click', onClick, true);
+  }, []);
+
+  async function onSave(file) {
+    if (file === undefined) return; // unchanged
+    const dataUrl = file ? await blobToDataURL(file) : null;
+    await commit(dataUrl); // reloads on success; a thrown error shows inside the modal
+  }
+
+  return <ProfileImageModal open={open} onClose={() => setOpen(false)} initialSrc={initial} onSave={onSave} />;
+}
+
+##### jobs-frontend/components/ProfileImageModal.js
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import './profile-image-modal.css';
+
+const FRAME = 240;          // visible crop frame, px
+const OUTPUT = 512;         // exported square size, px
+const MAX_ZOOM = 3;
+const MAX_BYTES = 5 * 1024 * 1024;
+
+// Long names are cut at the start, like "...gineer Mohamed Hassan (Edited).jpeg"
+const shortName = (n, max = 30) => (n.length > max ? '...' + n.slice(-max) : n);
+
+const AR = {
+  title: 'الصورة الشخصية',
+  hint: 'اسحب لتحريك الصورة، واستخدم الشريط للتكبير',
+  choose: 'اختر صورة',
+  remove: 'حذف',
+  save: 'حفظ',
+  saving: 'جاري الحفظ...',
+  close: 'إغلاق',
+  zoomIn: 'تكبير',
+  zoomOut: 'تصغير',
+  empty: 'لم يتم اختيار صورة',
+  badType: 'الملف يجب أن يكون صورة.',
+  tooBig: 'حجم الصورة يجب ألا يتجاوز 5 ميجابايت.',
+  failed: 'تعذر حفظ الصورة. حاول مرة أخرى.',
+};
+
+/**
+ * <ProfileImageModal
+ *   open={open}
+ *   onClose={() => setOpen(false)}
+ *   initialSrc={user.avatarUrl}                 // optional
+ *   onSave={async (file) => { ... }}            // file is a 512x512 JPEG File, or null if removed
+ *   labels={{ ...overrides }}                   // optional
+ * />
+ */
+export default function ProfileImageModal({ open, onClose, initialSrc = null, initialName = '', onSave, labels = {}, dir = 'rtl' }) {
+  const t = { ...AR, ...labels };
+
+  const [src, setSrc] = useState(initialSrc);
+  const [name, setName] = useState(initialName);
+  const [natural, setNatural] = useState(null);          // { w, h }
+  const [zoom, setZoom] = useState(1);
+  const [pos, setPos] = useState({ x: 0, y: 0 });        // image centre offset from frame centre
+  const [dragging, setDragging] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const fileRef = useRef(null);
+  const imgRef = useRef(null);
+  const drag = useRef(null);
+  const blobUrl = useRef(null);
+  const closeRef = useRef(null);
+
+  // Reset whenever the modal opens.
+  useEffect(() => {
+    if (!open) return;
+    setSrc(initialSrc);
+    setName(initialName);
+    setNatural(null);
+    setZoom(1);
+    setPos({ x: 0, y: 0 });
+    setError('');
+    closeRef.current?.focus();
+  }, [open, initialSrc, initialName]);
+
+  // Esc to close + lock page scroll.
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e) => e.key === 'Escape' && !busy && onClose?.();
+    document.addEventListener('keydown', onKey);
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.body.style.overflow = prev;
+    };
+  }, [open, busy, onClose]);
+
+  useEffect(() => () => { if (blobUrl.current) URL.revokeObjectURL(blobUrl.current); }, []);
+
+  // Geometry
+  const base = natural ? Math.max(FRAME / natural.w, FRAME / natural.h) : 1;   // "cover" scale
+  const scale = base * zoom;
+  const clamp = useCallback(
+    (p, z = zoom) => {
+      if (!natural) return p;
+      const s = Math.max(FRAME / natural.w, FRAME / natural.h) * z;
+      const mx = Math.max(0, (natural.w * s - FRAME) / 2);
+      const my = Math.max(0, (natural.h * s - FRAME) / 2);
+      return { x: Math.min(mx, Math.max(-mx, p.x)), y: Math.min(my, Math.max(-my, p.y)) };
+    },
+    [natural, zoom]
+  );
+
+  function changeZoom(z) {
+    const next = Math.min(MAX_ZOOM, Math.max(1, z));
+    setZoom(next);
+    setPos((p) => clamp(p, next));
+  }
+
+  function onPointerDown(e) {
+    if (!src) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    drag.current = { sx: e.clientX, sy: e.clientY, ox: pos.x, oy: pos.y };
+    setDragging(true);
+  }
+  function onPointerMove(e) {
+    if (!drag.current) return;
+    setPos(clamp({ x: drag.current.ox + e.clientX - drag.current.sx, y: drag.current.oy + e.clientY - drag.current.sy }));
+  }
+  function endDrag() {
+    drag.current = null;
+    setDragging(false);
+  }
+  function onWheel(e) {
+    if (!src) return;
+    changeZoom(zoom - e.deltaY * 0.002);
+  }
+  function onFrameKey(e) {
+    const step = 12;
+    const d = { ArrowLeft: [step, 0], ArrowRight: [-step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] }[e.key];
+    if (!d) return;
+    e.preventDefault();
+    setPos((p) => clamp({ x: p.x + d[0], y: p.y + d[1] }));
+  }
+
+  function pickFile(e) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) return setError(t.badType);
+    if (file.size > MAX_BYTES) return setError(t.tooBig);
+    if (blobUrl.current) URL.revokeObjectURL(blobUrl.current);
+    blobUrl.current = URL.createObjectURL(file);
+    setError('');
+    setNatural(null);
+    setZoom(1);
+    setPos({ x: 0, y: 0 });
+    setName(file.name);
+    setSrc(blobUrl.current);
+  }
+
+  function removeImage() {
+    if (blobUrl.current) { URL.revokeObjectURL(blobUrl.current); blobUrl.current = null; }
+    setSrc(null);
+    setName('');
+    setNatural(null);
+    setZoom(1);
+    setPos({ x: 0, y: 0 });
+    setError('');
+  }
+
+  async function save() {
+    setError('');
+    setBusy(true);
+    try {
+      if (!src) {
+        await onSave?.(null);
+      } else if (src === initialSrc && zoom === 1 && pos.x === 0 && pos.y === 0) {
+        await onSave?.(undefined);   // unchanged
+      } else {
+        const img = imgRef.current;
+        const canvas = document.createElement('canvas');
+        canvas.width = OUTPUT;
+        canvas.height = OUTPUT;
+        const ctx = canvas.getContext('2d');
+        const r = OUTPUT / FRAME;
+        const w = natural.w * scale * r;
+        const h = natural.h * scale * r;
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, OUTPUT, OUTPUT);
+        ctx.drawImage(img, OUTPUT / 2 + pos.x * r - w / 2, OUTPUT / 2 + pos.y * r - h / 2, w, h);
+        const blob = await new Promise((res) => canvas.toBlob(res, 'image/jpeg', 0.92));
+        if (!blob) throw new Error('encode');
+        await onSave?.(new File([blob], 'profile.jpg', { type: 'image/jpeg' }));
+      }
+      onClose?.();
+    } catch {
+      setError(t.failed);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!open) return null;
+
+  const pct = ((zoom - 1) / (MAX_ZOOM - 1)) * 100;
+
+  return (
+    <div className="pim-backdrop" dir={dir} onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose?.()}>
+      <div className="pim-dialog" role="dialog" aria-modal="true" aria-labelledby="pim-title">
+        <header className="pim-head">
+          <h2 id="pim-title">{t.title}</h2>
+          <button ref={closeRef} type="button" className="pim-x" onClick={onClose} disabled={busy} aria-label={t.close}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5" /><path d="M9 9l6 6M15 9l-6 6" /></svg>
+          </button>
+        </header>
+
+        <div className="pim-body">
+          <div
+            className={`pim-frame${dragging ? ' is-dragging' : ''}${src ? '' : ' is-empty'}`}
+            style={{ width: FRAME, height: FRAME }}
+            onPointerDown={onPointerDown}
+            onPointerMove={onPointerMove}
+            onPointerUp={endDrag}
+            onPointerCancel={endDrag}
+            onWheel={onWheel}
+            onKeyDown={onFrameKey}
+            tabIndex={src ? 0 : -1}
+            role={src ? 'img' : undefined}
+            aria-label={src ? t.hint : undefined}
+          >
+            {src ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                ref={imgRef}
+                src={src}
+                alt=""
+                draggable={false}
+                crossOrigin="anonymous"
+                onLoad={(e) => setNatural({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
+                style={
+                  natural
+                    ? {
+                        width: natural.w * scale,
+                        height: natural.h * scale,
+                        transform: `translate(-50%, -50%) translate(${pos.x}px, ${pos.y}px)`,
+                      }
+                    : { opacity: 0 }
+                }
+              />
+            ) : (
+              <span className="pim-empty">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="3.8" /><path d="M4.5 20c.9-3.6 3.9-5.6 7.5-5.6s6.6 2 7.5 5.6" /></svg>
+                {t.empty}
+              </span>
+            )}
+          </div>
+
+          {src && <p className="pim-hint">{t.hint}</p>}
+
+          {name && (
+            <p className="pim-file" dir="ltr" title={name}>
+              <span className="pim-file-name">{shortName(name)}</span>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7z" /><path d="M14 3v5h5" /></svg>
+            </p>
+          )}
+
+          {src && (
+            <div className="pim-zoom">
+              <button type="button" onClick={() => changeZoom(zoom + 0.25)} aria-label={t.zoomIn}>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="M20 20l-4.9-4.9M10.5 7.8v5.4M7.8 10.5h5.4" /></svg>
+              </button>
+              <input
+                type="range"
+                dir="rtl"
+                min="1"
+                max={MAX_ZOOM}
+                step="0.01"
+                value={zoom}
+                onChange={(e) => changeZoom(parseFloat(e.target.value))}
+                style={{ '--p': `${pct}%` }}
+                aria-label={t.hint}
+              />
+              <button type="button" onClick={() => changeZoom(zoom - 0.25)} aria-label={t.zoomOut}>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="M20 20l-4.9-4.9M7.8 10.5h5.4" /></svg>
+              </button>
+            </div>
+          )}
+
+          <div className="pim-actions">
+            <button type="button" className="pim-btn pim-btn-outline" onClick={() => fileRef.current?.click()} disabled={busy}>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4M8 8l4-4 4 4" /><path d="M4 14v5h16v-5" /></svg>
+              {t.choose}
+            </button>
+            {src && (
+              <button type="button" className="pim-btn pim-btn-danger" onClick={removeImage} disabled={busy}>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+                {t.remove}
+              </button>
+            )}
+            <input ref={fileRef} type="file" accept="image/*" hidden onChange={pickFile} />
+          </div>
+
+          {error && <p className="pim-error" role="alert">{error}</p>}
+        </div>
+
+        <footer className="pim-foot">
+          <button type="button" className="pim-save" onClick={save} disabled={busy}>
+            {busy ? t.saving : t.save}
+          </button>
+        </footer>
+      </div>
+    </div>
+  );
+}
+
+##### jobs-frontend/app/account/page.js
+import Link from 'next/link';
+import { redirect } from 'next/navigation';
+import { getUser } from '../../lib/auth';
+import { getProfile, formatDate } from '../../lib/account-profile';
+import LogoutButton from '../../components/LogoutButton';
+import Avatar from '../../components/profile/Avatar';
+import RevealNumber from '../../components/profile/RevealNumber';
+
+export const metadata = { title: 'Your profile', robots: { index: false, follow: false } };
+
+function Row({ label, children }) {
+  return (
+    <div className="pf-row">
+      <dt>{label}</dt>
+      <dd>{children || <span className="pf-empty">Not added</span>}</dd>
+    </div>
+  );
+}
+
+export default async function AccountPage() {
+  const user = await getUser();
+  if (!user) redirect('/login?next=%2Faccount');
+  const p = (await getProfile()) ?? { ...user, skills: [] };
+
+  return (
+    <div className="pf-page">
+      <header className="pf-head">
+        <Avatar profile={p} size={96} />
+        <div className="pf-head__text">
+          <h1>{p.name}</h1>
+          {p.headline && <p className="pf-headline">{p.headline}</p>}
+          <p className="pf-sub">{p.email}</p>
+        </div>
+      </header>
+
+      <div className="pf-actions">
+        <Link href="/account/profile" className="btn btn--primary">Edit profile</Link>
+        <Link href="/account/password" className="btn btn--ghost">Change password</Link>
+        <LogoutButton />
+      </div>
+
+      <section className="pf-card" aria-labelledby="pf-details">
+        <h2 id="pf-details">Personal details</h2>
+        <dl className="pf-list">
+          <Row label="Phone"><span dir="ltr">{p.phone}</span></Row>
+          <Row label="Location">{p.location}</Row>
+          <Row label="Birth date">{formatDate(p.birth_date)}</Row>
+          <Row label="National number">
+            {p.has_national_number ? <RevealNumber masked={p.national_number_masked} /> : null}
+          </Row>
+        </dl>
+      </section>
+
+      {p.summary && (
+        <section className="pf-card" aria-labelledby="pf-about">
+          <h2 id="pf-about">About</h2>
+          <p className="pf-summary">{p.summary}</p>
+        </section>
+      )}
+
+      <section className="pf-card" aria-labelledby="pf-skills">
+        <h2 id="pf-skills">Skills</h2>
+        {p.skills?.length ? (
+          <ul className="pf-chips">{p.skills.map((s) => <li key={s}>{s}</li>)}</ul>
+        ) : (
+          <p className="pf-empty">No skills yet. Upload your CV to add them automatically.</p>
+        )}
+      </section>
+
+      <section className="pf-card" aria-labelledby="pf-cv">
+        <h2 id="pf-cv">CV</h2>
+        {p.has_cv ? (
+          <div className="pf-cv">
+            <span className="pf-cv__name">{p.cv_name}</span>
+            <a className="btn btn--ghost" href="/profile-api/profile/cv" download>Download</a>
+          </div>
+        ) : (
+          <p className="pf-empty">No CV uploaded. <Link href="/account/profile" className="pf-link">Upload one</Link></p>
+        )}
+      </section>
+    </div>
+  );
+}
+
+##### jobs-frontend/app/account/profile/page.js
+import { redirect } from 'next/navigation';
+import { getUser } from '../../../lib/auth';
+import { getProfile } from '../../../lib/account-profile';
+import ProfileEditor from '../../../components/profile/ProfileEditor';
+
+export const metadata = { title: 'Edit profile', robots: { index: false, follow: false } };
+
+export default async function EditProfilePage() {
+  const user = await getUser();
+  if (!user) redirect('/login?next=%2Faccount%2Fprofile');
+  const profile = await getProfile();
+  if (!profile) redirect('/account');
+
+  return (
+    <div className="pf-page">
+      <h1>Edit profile</h1>
+      <ProfileEditor initial={profile} />
+    </div>
+  );
+}
+
+##### jobs-frontend/lib/brand.js
+export const BRAND = {
+  name: 'Applyra',
+  parts: ['Apply', 'ra'],
+  tagline: 'Every job. One search.',
+  description:
+    'Applyra searches job openings collected from many platforms in one place. Filter by location, company, remote and date, then apply on the original site.',
+};
+
+##### jobs-frontend/components/chat/i18n.js
+// UI texts for the chat widget. Every key exists in both languages.
+export const STRINGS = {
+  en: {
+    title: 'Job assistant',
+    powered: 'Powered by OpenAI',
+    newChat: 'New',
+    newChatTitle: 'Start a new chat',
+    disconnect: 'Disconnect',
+    disconnectTitle: 'Remove your API key from this browser',
+    close: 'Close chat',
+    openLabel: 'Open job assistant',
+    closeLabel: 'Close job assistant',
+    switchTo: 'العربية',
+    switchLabel: 'التبديل إلى العربية',
+    loading: 'Loading...',
+    welcome:
+      'Hi! Tell me what kind of job you want, in your own words and in English or Arabic, and I will find the best matches.',
+    suggestions: [
+      'Remote Python jobs',
+      'Odoo developer jobs',
+      'Senior data analyst in Berlin',
+      'Jobs posted this week',
+    ],
+    stages: {
+      planning: 'Understanding your request...',
+      searching: 'Searching the job index...',
+      ranking: 'Ranking the best matches...',
+      writing: 'Writing the answer...',
+    },
+    connectTitle: 'Connect your OpenAI key',
+    connectBody:
+      'The assistant uses OpenAI to understand your request. Paste your own API key to continue. It is encrypted in a secure cookie, never saved in our database, and you can disconnect at any time.',
+    connectHint:
+      'The API needs its own prepaid credit. A ChatGPT subscription does not include API credit.',
+    keyLabel: 'OpenAI API key',
+    keyPlaceholder: 'Paste your OpenAI API key (sk-...)',
+    connectButton: 'Connect and continue',
+    connecting: 'Checking your key...',
+    getKey: 'Get an API key from OpenAI →',
+    inputPlaceholder: 'Describe the job you want...',
+    inputLabel: 'Your message',
+    send: 'Send message',
+    typing: 'The assistant is working',
+    suggestionsLabel: 'Suggestions',
+    followUpsLabel: 'Follow-up suggestions',
+    openSearch: 'Open full search →',
+    match: (n) => `${n}% match`,
+    keywordNote: 'AI index unavailable, so I used keyword search.',
+    errors: {
+      key_required: 'Please connect your OpenAI API key to chat.',
+      invalid_key: 'OpenAI rejected this API key. Check it and connect again.',
+      invalid: 'OpenAI rejected this API key. Check it and connect again.',
+      format: 'That does not look like an OpenAI API key (it starts with sk-).',
+      quota:
+        'This OpenAI key has no credit left. Add credit on your OpenAI billing page (a ChatGPT subscription does not include API credit), then connect again.',
+      forbidden:
+        'This OpenAI key is not allowed to use chat and embeddings. Use a key with access to both.',
+      model: 'The AI model is not available for this key or on this site.',
+      rate_limited: 'You are sending messages too quickly. Please wait a few seconds.',
+      upstream_rate_limited: 'OpenAI is rate limiting this key right now. Please try again in a minute.',
+      upstream: 'The AI service is not responding right now. Please try again in a moment.',
+      unreachable: 'The search service is not reachable right now.',
+      server_secret: 'The server is missing CHAT_COOKIE_SECRET. Add it to jobs-frontend/.env.local and restart.',
+      network: 'Sorry, I could not reach the search service. Please try again in a moment.',
+      error: 'Something went wrong. Please try again.',
+    },
+  },
+
+  ar: {
+    title: 'مساعد الوظائف',
+    powered: 'مدعوم بـ OpenAI',
+    newChat: 'جديد',
+    newChatTitle: 'ابدأ محادثة جديدة',
+    disconnect: 'قطع الاتصال',
+    disconnectTitle: 'إزالة مفتاح API من هذا المتصفح',
+    close: 'إغلاق المحادثة',
+    openLabel: 'افتح مساعد الوظائف',
+    closeLabel: 'أغلق مساعد الوظائف',
+    switchTo: 'English',
+    switchLabel: 'Switch to English',
+    loading: 'جارٍ التحميل...',
+    welcome:
+      'مرحبًا! أخبرني بنوع الوظيفة التي تريدها بكلماتك الخاصة، بالعربية أو الإنجليزية، وسأعثر لك على أفضل النتائج.',
+    suggestions: [
+      'وظائف بايثون عن بُعد',
+      'وظائف مطور Odoo',
+      'محلل بيانات خبير في برلين',
+      'وظائف نُشرت هذا الأسبوع',
+    ],
+    stages: {
+      planning: 'أحلّل طلبك...',
+      searching: 'أبحث في الوظائف...',
+      ranking: 'أرتّب أفضل النتائج...',
+      writing: 'أكتب الإجابة...',
+    },
+    connectTitle: 'اربط مفتاح OpenAI الخاص بك',
+    connectBody:
+      'يستخدم المساعد OpenAI لفهم طلبك. الصق مفتاح API الخاص بك للمتابعة. يُشفَّر المفتاح في ملف تعريف ارتباط آمن ولا يُحفظ في قاعدة بياناتنا، ويمكنك قطع الاتصال في أي وقت.',
+    connectHint: 'يحتاج API إلى رصيد مدفوع مسبقًا خاص به، واشتراك ChatGPT لا يتضمن رصيد API.',
+    keyLabel: 'مفتاح OpenAI API',
+    keyPlaceholder: 'الصق مفتاح OpenAI API (sk-...)',
+    connectButton: 'اتصال ومتابعة',
+    connecting: 'جارٍ التحقق من المفتاح...',
+    getKey: 'احصل على مفتاح API من OpenAI ←',
+    inputPlaceholder: 'صف الوظيفة التي تريدها...',
+    inputLabel: 'رسالتك',
+    send: 'إرسال الرسالة',
+    typing: 'المساعد يعمل على طلبك',
+    suggestionsLabel: 'اقتراحات',
+    followUpsLabel: 'اقتراحات للمتابعة',
+    openSearch: 'افتح البحث الكامل ←',
+    match: (n) => `تطابق ${n}%`,
+    keywordNote: 'فهرس الذكاء الاصطناعي غير متاح، لذلك استخدمت البحث بالكلمات المفتاحية.',
+    errors: {
+      key_required: 'يرجى ربط مفتاح OpenAI API للمتابعة.',
+      invalid_key: 'رفضت OpenAI هذا المفتاح. تحقق منه ثم أعد الربط.',
+      invalid: 'رفضت OpenAI هذا المفتاح. تحقق منه ثم أعد الربط.',
+      format: 'لا يبدو هذا مفتاح OpenAI صحيحًا (يبدأ المفتاح بـ sk-).',
+      quota:
+        'لا يوجد رصيد في مفتاح OpenAI هذا. أضف رصيدًا من صفحة الفوترة في حسابك (اشتراك ChatGPT لا يتضمن رصيد API) ثم أعد الربط.',
+      forbidden: 'هذا المفتاح غير مصرّح له باستخدام المحادثة والتضمينات. استخدم مفتاحًا يملك صلاحية الاثنين.',
+      model: 'نموذج الذكاء الاصطناعي غير متاح لهذا المفتاح أو لهذا الموقع.',
+      rate_limited: 'ترسل الرسائل بسرعة كبيرة. انتظر بضع ثوانٍ.',
+      upstream_rate_limited: 'تقيّد OpenAI هذا المفتاح حاليًا. حاول مرة أخرى بعد دقيقة.',
+      upstream: 'خدمة الذكاء الاصطناعي لا تستجيب الآن. حاول مرة أخرى بعد قليل.',
+      unreachable: 'تعذّر الوصول إلى خدمة البحث الآن.',
+      server_secret: 'يفتقد الخادم المتغير CHAT_COOKIE_SECRET. أضفه إلى jobs-frontend/.env.local ثم أعد التشغيل.',
+      network: 'عذرًا، تعذّر الوصول إلى خدمة البحث. حاول مرة أخرى بعد قليل.',
+      error: 'حدث خطأ ما. حاول مرة أخرى.',
+    },
+  },
+};
+
+/** Errors that mean "the API key itself is the problem": send the user back to the connect form. */
+export const KEY_PROBLEMS = ['key_required', 'invalid_key', 'invalid', 'format', 'quota', 'forbidden'];
+
+export function errorText(lang, code) {
+  const table = (STRINGS[lang] || STRINGS.en).errors;
+  return table[code] || table.error;
+}
+
+export function initialLang() {
+  try {
+    const saved = localStorage.getItem('hirelume:chat:lang');
+    if (saved === 'ar' || saved === 'en') return saved;
+  } catch {}
+  try {
+    if ((navigator.language || '').toLowerCase().startsWith('ar')) return 'ar';
+  } catch {}
+  return 'en';
+}
+
+##### all pages and components
+jobs-frontend/app/account/page.js
+jobs-frontend/app/account/password/page.js
+jobs-frontend/app/account/profile/layout.js
+jobs-frontend/app/account/profile/page.js
+jobs-frontend/app/api/auth/[action]/route.js
+jobs-frontend/app/api/backend/[...path]/route.js
+jobs-frontend/app/api/chat/user/route.js
+jobs-frontend/app/auth/actions.js
+jobs-frontend/app/auth/otp-actions.js
+jobs-frontend/app/auth/password-change-actions.js
+jobs-frontend/app/auth/profile-actions.js
+jobs-frontend/app/chat/actions.js
+jobs-frontend/app/chat-api/key/route.js
+jobs-frontend/app/chat-api/message/route.js
+jobs-frontend/app/chat-api/status/route.js
+jobs-frontend/app/chat-api/stream/route.js
+jobs-frontend/app/forgot-password/page.js
+jobs-frontend/app/layout.js
+jobs-frontend/app/login/page.js
+jobs-frontend/app/manifest.js
+jobs-frontend/app/opengraph-image.js
+jobs-frontend/app/page.js
+jobs-frontend/app/profile-api/[...path]/route.js
+jobs-frontend/app/profile-avatar/route.js
+jobs-frontend/app/profile/page.js
+jobs-frontend/app/p/[slug]/page.js
+jobs-frontend/app/register/page.js
+jobs-frontend/app/reset-password/page.js
+jobs-frontend/app/robots.js
+jobs-frontend/app/sitemap.js
+jobs-frontend/components/ActiveFilters.js
+jobs-frontend/components/auth/AuthShell.js
+jobs-frontend/components/AuthCallout.js
+jobs-frontend/components/auth/CopyCodeButton.js
+jobs-frontend/components/auth/Field.js
+jobs-frontend/components/auth/ForgotOtpForm.js
+jobs-frontend/components/AuthForm.js
+jobs-frontend/components/auth/LoginForm.js
+jobs-frontend/components/auth/LoginView.js
+jobs-frontend/components/auth/OtpSentDialog.js
+jobs-frontend/components/auth/PasswordChangeDialog.js
+jobs-frontend/components/auth/PasswordField.js
+jobs-frontend/components/auth/PasswordForm.js
+jobs-frontend/components/auth/RegisterForm.js
+jobs-frontend/components/auth/ResendCodeControl.js
+jobs-frontend/components/auth/ResetOtpForm.js
+jobs-frontend/components/auth/SecretField.js
+jobs-frontend/components/AuthShell.js
+jobs-frontend/components/auth/SubmitButton.js
+jobs-frontend/components/BrandLogo.js
+jobs-frontend/components/chat/ChatBootstrap.js
+jobs-frontend/components/chat/ChatHistoryList.js
+jobs-frontend/components/chat/ChatHistorySidebar.js
+jobs-frontend/components/chat/ChatWidget.js
+jobs-frontend/components/chat/greeting.js
+jobs-frontend/components/chat/guestChat.js
+jobs-frontend/components/chat/i18n.js
+jobs-frontend/components/chat/PendingChatImporter.js
+jobs-frontend/components/chat/SaveChatPrompt.js
+jobs-frontend/components/chat/useGuestSavePrompt.js
+jobs-frontend/components/Counter.js
+jobs-frontend/components/FilterSidebar.js
+jobs-frontend/components/FiltersToggle.js
+jobs-frontend/components/JobCard.js
+jobs-frontend/components/Logo.js
+jobs-frontend/components/LogoutButton.js
+jobs-frontend/components/Pagination.js
+jobs-frontend/components/profile/AccountPhotoBridge.js
+jobs-frontend/components/profile/Avatar.js
+jobs-frontend/components/profile/Editors.js
+jobs-frontend/components/profile/Icon.js
+jobs-frontend/components/ProfileImageModal.js
+jobs-frontend/components/profile/Modal.js
+jobs-frontend/components/profile/ProfileEditor.js
+jobs-frontend/components/profile/ProfileView.js
+jobs-frontend/components/profile/ReadingOverlay.js
+jobs-frontend/components/profile/RevealNumber.js
+jobs-frontend/components/profile/ShareMenu.js
+jobs-frontend/components/profile/SkillChips.js
+jobs-frontend/components/SearchPanel.js
+jobs-frontend/components/SiteFooter.js
+jobs-frontend/components/SiteHeader.js
+jobs-frontend/components/ThemeToggle.js
+jobs-frontend/components/ui/CenteredModal.js
+jobs-frontend/components/UserMenu.js
+
+##### RTL-unsafe CSS (counts)
+jobs-frontend/app/globals.css: 522 lines, left/right rules: 18
+jobs-frontend/app/theme.css: 95 lines, left/right rules: 0
+jobs-frontend/app/brand.css: 101 lines, left/right rules: 6
+jobs-frontend/components/profile/profile.css: 302 lines, left/right rules: 1

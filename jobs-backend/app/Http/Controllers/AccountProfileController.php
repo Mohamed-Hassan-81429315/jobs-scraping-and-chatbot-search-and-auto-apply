@@ -91,6 +91,7 @@ class AccountProfileController extends Controller
         }
 
         $user->forceFill($fill)->save();
+        \App\Support\ProfileSync::toProfile($user->fresh());
 
         return response()->json(['profile' => $this->payload($user->fresh())]);
     }

@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Profile;
 use App\Models\User;
 use App\Support\SharedPhoto;
+use App\Support\ProfileSync;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -71,6 +72,8 @@ class ProfileController extends Controller
             $profile->is_public = (bool) $v['is_public'];
         }
         $profile->save();
+
+        ProfileSync::toUser($profile->data ?? [], $user);
 
         return response()->json(['profile' => $this->present($profile, $user)]);
     }
@@ -209,7 +212,7 @@ class ProfileController extends Controller
         return [
             'slug' => $p->slug,
             'is_public' => $p->is_public,
-            'data' => $p->data ?? [],
+            'data' => ProfileSync::fillFromUser($p->data ?? [], $user),
             'avatar' => SharedPhoto::read($user) ?? $p->avatar,
         ];
     }

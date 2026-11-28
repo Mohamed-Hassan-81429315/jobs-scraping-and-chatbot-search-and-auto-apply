@@ -26,6 +26,16 @@ class CvParser
         'TensorFlow', 'PyTorch', 'OpenAI', 'Power BI', 'Tableau', 'Excel', 'Selenium', 'Jest', 'PHPUnit', 'Cypress',
         'Agile', 'Scrum', 'Jira', 'Microservices', 'OOP', 'Design Patterns', 'SEO', 'Digital Marketing', 'Accounting',
         'Project Management', 'Customer Service', 'Communication', 'Leadership', 'Teamwork', 'Problem Solving',
+        'Vite', 'Redux', 'Zustand', 'Prisma', 'Supabase', 'SQLite', 'Oracle', 'SQL Server', 'Kafka', 'RabbitMQ',
+        'Airflow', 'Spark', 'Hadoop', 'Scrapy', 'BeautifulSoup', 'Web Scraping', 'Playwright', 'Puppeteer',
+        'Postman', 'Swagger', 'Bash', 'PowerShell', 'Unity', 'Dart', 'Scala', 'MATLAB', 'NLP', 'LLM',
+        'Prompt Engineering', 'LangChain', 'Computer Vision', 'Data Engineering', 'ETL', 'Data Science',
+        'Negotiation', 'Public Speaking', 'Time Management', 'Critical Thinking', 'Recruitment',
+        'Human Resources', 'Payroll', 'QuickBooks', 'SAP', 'Financial Analysis', 'Budgeting',
+        'Content Writing', 'Social Media', 'Cybersecurity', 'Networking', 'Blockchain', 'Solidity',
+        'System Design', 'Data Structures', 'Algorithms', 'Unit Testing', 'TDD', 'Livewire', 'Inertia',
+        'Pinia', 'Alpine.js', 'Three.js', 'WebSockets', 'gRPC', 'Sanctum', 'Eloquent', 'Composer', 'npm',
+        'Microsoft Office', 'Word', 'PowerPoint', 'Outlook',
     ];
 
     private const TITLE_WORDS = '(?:engineer|developer|programmer|designer|analyst|manager|architect|consultant|specialist|administrator|officer|accountant|scientist|technician|lead|director|intern|coordinator|marketer|executive|مهندس|مطور|مبرمج|محلل|مصمم|محاسب|مدير|مسؤول|أخصائي)';
@@ -109,6 +119,11 @@ class CvParser
             'skills' => $this->skills($text),
             'birth_date' => $this->birthDate($text) ?? ($national ? self::birthFromNationalNumber($national) : null),
             'national_number' => $national,
+            'email' => $this->email($text),
+            'experience' => $this->lines($text, '(?:work\s+experience|professional\s+experience|experience|employment(?:\s+history)?|الخبرات?|الخبرة)', 14),
+            'education' => $this->lines($text, '(?:education|academic\s+background|التعليم)', 8),
+            'languages' => $this->lines($text, '(?:languages|اللغات)', 8),
+            'certifications' => $this->lines($text, '(?:certifications?|courses|الدورات)', 10),
         ];
     }
 
@@ -307,5 +322,26 @@ class CvParser
         }
 
         return array_slice(array_values($found), 0, 30);
+    }
+
+    /** Cleaned lines of one CV section (max $max), or [] when the section is missing. @return string[] */
+    private function lines(string $text, string $heading, int $max = 12): array
+    {
+        $body = $this->section($text, $heading);
+        if (!$body) {
+            return [];
+        }
+        $out = [];
+        foreach (preg_split('/\n+/', $body) as $line) {
+            $line = trim(preg_replace('/\s+/u', ' ', $line), " \t-–—*•·●▪");
+            if ($line !== '' && mb_strlen($line) <= 180) {
+                $out[] = $line;
+            }
+            if (count($out) >= $max) {
+                break;
+            }
+        }
+
+        return $out;
     }
 }

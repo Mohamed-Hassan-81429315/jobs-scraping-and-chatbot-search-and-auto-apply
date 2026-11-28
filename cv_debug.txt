@@ -1,0 +1,792 @@
+##### CvParser.php
+<?php
+
+namespace App\Services;
+
+use ZipArchive;
+
+/**
+ * Reads a CV (PDF or DOCX) and guesses profile fields from its text.
+ * Heuristics only (no AI, no network): it never invents data, and every guess is shown to the
+ * user to review before anything is saved.
+ */
+class CvParser
+{
+    private const MAX_CHARS = 60000;
+
+    private const HEADINGS = '(?:summary|profile|about(?:\s+me)?|objective|career\s+objective|professional\s+summary|experience|work\s+experience|employment|education|skills|technical\s+skills|key\s+skills|core\s+skills|projects|certifications?|courses|languages|references|interests|contact|personal\s+(?:details|information|data)|نبذة|الملخص|الخبرات?|الخبرة|التعليم|المهارات|اللغات|المشاريع|الدورات)';
+
+    private const SKILLS = [
+        'PHP', 'Laravel', 'Symfony', 'WordPress', 'JavaScript', 'TypeScript', 'React', 'Next.js', 'Vue.js', 'Angular',
+        'Node.js', 'Express', 'NestJS', 'Python', 'Django', 'Flask', 'FastAPI', 'Java', 'Spring Boot', 'Kotlin', 'Swift',
+        'C#', '.NET', 'ASP.NET', 'C++', 'Go', 'Rust', 'Ruby', 'Rails', 'SQL', 'MySQL', 'PostgreSQL', 'MongoDB', 'Redis',
+        'Elasticsearch', 'Qdrant', 'GraphQL', 'REST API', 'HTML', 'CSS', 'Sass', 'Tailwind CSS', 'Bootstrap', 'jQuery',
+        'Docker', 'Kubernetes', 'AWS', 'Azure', 'Google Cloud', 'Linux', 'Git', 'GitHub', 'GitLab', 'CI/CD', 'Jenkins',
+        'Terraform', 'Ansible', 'Nginx', 'Apache', 'Firebase', 'Flutter', 'React Native', 'Android', 'iOS', 'Figma',
+        'Photoshop', 'Illustrator', 'UI/UX', 'Machine Learning', 'Deep Learning', 'Data Analysis', 'Pandas', 'NumPy',
+        'TensorFlow', 'PyTorch', 'OpenAI', 'Power BI', 'Tableau', 'Excel', 'Selenium', 'Jest', 'PHPUnit', 'Cypress',
+        'Agile', 'Scrum', 'Jira', 'Microservices', 'OOP', 'Design Patterns', 'SEO', 'Digital Marketing', 'Accounting',
+        'Project Management', 'Customer Service', 'Communication', 'Leadership', 'Teamwork', 'Problem Solving',
+    ];
+
+    private const TITLE_WORDS = '(?:engineer|developer|programmer|designer|analyst|manager|architect|consultant|specialist|administrator|officer|accountant|scientist|technician|lead|director|intern|coordinator|marketer|executive|مهندس|مطور|مبرمج|محلل|مصمم|محاسب|مدير|مسؤول|أخصائي)';
+
+    /** Text of the file, or '' if it cannot be read (the caller then says so). */
+    public function extractText(string $path, string $extension): string
+    {
+        $extension = strtolower($extension);
+
+        return $this->limit(match ($extension) {
+            'pdf' => $this->pdfText($path),
+            'docx' => $this->docxText($path),
+            default => '',
+        });
+    }
+
+    private function pdfText(string $path): string
+    {
+        if (class_exists(\Smalot\PdfParser\Parser::class)) {
+            try {
+                return (string) (new \Smalot\PdfParser\Parser())->parseFile($path)->getText();
+            } catch (\Throwable) {
+                // fall through to pdftotext
+            }
+        }
+
+        if (function_exists('proc_open') && is_executable('/usr/bin/pdftotext')) {
+            try {
+                $proc = new \Symfony\Component\Process\Process(['/usr/bin/pdftotext', '-layout', '-enc', 'UTF-8', $path, '-']);
+                $proc->setTimeout(15)->run();
+
+                return $proc->isSuccessful() ? $proc->getOutput() : '';
+            } catch (\Throwable) {
+                return '';
+            }
+        }
+
+        return '';
+    }
+
+    private function docxText(string $path): string
+    {
+        if (!class_exists(ZipArchive::class)) {
+            return '';
+        }
+        $zip = new ZipArchive();
+        if ($zip->open($path) !== true) {
+            return '';
+        }
+        try {
+            $stat = $zip->statName('word/document.xml');
+            if (!$stat || $stat['size'] > 8 * 1024 * 1024) { // refuse zip bombs
+                return '';
+            }
+            $xml = (string) $zip->getFromName('word/document.xml');
+        } finally {
+            $zip->close();
+        }
+        $xml = preg_replace('~</w:p>|<w:br\s*/?>~', "\n", $xml);
+        $xml = preg_replace('~<w:tab\s*/?>~', ' ', $xml);
+
+        return html_entity_decode(strip_tags($xml), ENT_QUOTES | ENT_XML1, 'UTF-8');
+    }
+
+    /** @return array{name:?string,email:?string,phone:?string,headline:?string,location:?string,summary:?string,skills:array,birth_date:?string,national_number:?string} */
+    public function parse(string $text): array
+    {
+        $text = $this->limit($this->normalize($text));
+        $lines = array_values(array_filter(array_map('trim', explode("\n", $text)), fn ($l) => $l !== ''));
+
+        $national = $this->nationalNumber($text);
+        $name = $this->name($lines);
+
+        return [
+            'name' => $name,
+            'email' => $this->email($text),
+            'phone' => $this->phone($text, $national),
+            'headline' => $this->headline($lines, $name),
+            'location' => $this->location($text),
+            'summary' => $this->summary($text),
+            'skills' => $this->skills($text),
+            'birth_date' => $this->birthDate($text) ?? ($national ? self::birthFromNationalNumber($national) : null),
+            'national_number' => $national,
+        ];
+    }
+
+    /** Egyptian 14-digit number: C YYMMDD GG SSSS D, C = 2 (1900s) or 3 (2000s). Returns Y-m-d or null. */
+    public static function birthFromNationalNumber(string $number): ?string
+    {
+        if (!preg_match('/^([23])(\d{2})(\d{2})(\d{2})\d{7}$/', $number, $m)) {
+            return null;
+        }
+        $year = ($m[1] === '2' ? 1900 : 2000) + (int) $m[2];
+        if (!checkdate((int) $m[3], (int) $m[4], $year) || $year > (int) date('Y')) {
+            return null;
+        }
+
+        return sprintf('%04d-%02d-%02d', $year, $m[3], $m[4]);
+    }
+
+    private function normalize(string $text): string
+    {
+        $text = strtr($text, ['٠' => '0', '١' => '1', '٢' => '2', '٣' => '3', '٤' => '4', '٥' => '5', '٦' => '6', '٧' => '7', '٨' => '8', '٩' => '9']);
+        $text = str_replace(["\r\n", "\r", "\u{00A0}", "\t"], ["\n", "\n", ' ', ' '], $text);
+        $text = preg_replace('/[^\P{C}\n]+/u', '', $text) ?? $text; // drop control characters
+
+        return $text;
+    }
+
+    private function limit(string $text): string
+    {
+        return mb_substr($text, 0, self::MAX_CHARS);
+    }
+
+    private function email(string $text): ?string
+    {
+        return preg_match('/[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}/i', $text, $m) ? strtolower($m[0]) : null;
+    }
+
+    private function nationalNumber(string $text): ?string
+    {
+        $label = '(?:national\s*(?:id|number|no\.?)|id\s*(?:number|no\.?)|الرقم\s*القومي|رقم\s*قومي)';
+        if (preg_match('/' . $label . '\s*[:\-#]?\s*((?:\d[\s\-]?){14})/iu', $text, $m)) {
+            $digits = preg_replace('/\D/', '', $m[1]);
+            if (self::birthFromNationalNumber($digits)) {
+                return $digits;
+            }
+        }
+        if (preg_match_all('/(?<!\d)[23]\d{13}(?!\d)/', $text, $all)) {
+            foreach ($all[0] as $candidate) {
+                if (self::birthFromNationalNumber($candidate)) {
+                    return $candidate;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private function phone(string $text, ?string $national): ?string
+    {
+        $labelled = '/(?:phone|mobile|tel|cell|whatsapp|contact|call|هاتف|موبايل|محمول|جوال)\s*(?:no\.?|number)?\s*[:\-]?\s*(\+?\d[\d\s().\-]{7,20}\d)/iu';
+        $any = '/(?<![\d])(\+?\d[\d\s().\-]{7,20}\d)(?![\d])/';
+
+        foreach ([$labelled, $any] as $pattern) {
+            if (preg_match_all($pattern, $text, $all)) {
+                foreach ($all[1] as $candidate) {
+                    $digits = preg_replace('/\D/', '', $candidate);
+                    if (strlen($digits) < 9 || strlen($digits) > 15 || $digits === $national) {
+                        continue;
+                    }
+                    if (preg_match('/^(19|20)\d{2}\D+(19|20)\d{2}/', trim($candidate))) {
+                        continue; // a year range such as 2019 - 2023
+                    }
+
+                    return preg_replace('/\s+/', ' ', trim($candidate));
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private function birthDate(string $text): ?string
+    {
+        $label = '(?:date\s*of\s*birth|birth\s*date|birthday|d\.?o\.?b\.?|born(?:\s*on)?|تاريخ\s*الميلاد|مواليد)';
+        if (!preg_match('/' . $label . '\s*[:\-]?\s*([^\n]{6,30})/iu', $text, $m)) {
+            return null;
+        }
+        $raw = trim($m[1]);
+
+        if (preg_match('/(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})/', $raw, $d)) {
+            return $this->ymd((int) $d[1], (int) $d[2], (int) $d[3]);
+        }
+        if (preg_match('/(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})/', $raw, $d)) {
+            return $this->ymd((int) $d[3], (int) $d[2], (int) $d[1]); // day first (Egypt/Europe)
+        }
+        $months = ['jan' => 1, 'feb' => 2, 'mar' => 3, 'apr' => 4, 'may' => 5, 'jun' => 6, 'jul' => 7, 'aug' => 8, 'sep' => 9, 'oct' => 10, 'nov' => 11, 'dec' => 12];
+        if (preg_match('/(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]{3})[a-z]*\.?,?\s+(\d{4})/i', $raw, $d) && isset($months[strtolower($d[2])])) {
+            return $this->ymd((int) $d[3], $months[strtolower($d[2])], (int) $d[1]);
+        }
+        if (preg_match('/([a-z]{3})[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})/i', $raw, $d) && isset($months[strtolower($d[1])])) {
+            return $this->ymd((int) $d[3], $months[strtolower($d[1])], (int) $d[2]);
+        }
+
+        return null;
+    }
+
+    private function ymd(int $y, int $m, int $d): ?string
+    {
+        return checkdate($m, $d, $y) && $y >= 1900 && $y <= (int) date('Y') ? sprintf('%04d-%02d-%02d', $y, $m, $d) : null;
+    }
+
+    private function name(array $lines): ?string
+    {
+        foreach (array_slice($lines, 0, 8) as $line) {
+            $clean = trim(preg_replace('/\s+/', ' ', $line));
+            if (preg_match('/curriculum|resume|\bcv\b|سيرة/iu', $clean) || preg_match('/[\d@:\/]/', $clean)) {
+                continue;
+            }
+            $words = explode(' ', $clean);
+            if (count($words) >= 2 && count($words) <= 5 && mb_strlen($clean) <= 60
+                && preg_match('/^[\p{L}\'.\-\s]+$/u', $clean)
+                && !preg_match('/' . self::TITLE_WORDS . '/iu', $clean)
+                && !preg_match('/^' . self::HEADINGS . '$/iu', $clean)) {
+                return $clean;
+            }
+        }
+
+        return null;
+    }
+
+    private function headline(array $lines, ?string $name): ?string
+    {
+        foreach (array_slice($lines, 0, 12) as $line) {
+            $clean = trim(preg_replace('/\s+/', ' ', $line));
+            if ($clean === $name || mb_strlen($clean) > 80 || preg_match('/[@\d]{3,}/', $clean)) {
+                continue;
+            }
+            if (preg_match('/' . self::TITLE_WORDS . '/iu', $clean)) {
+                return $clean;
+            }
+        }
+
+        return null;
+    }
+
+    private function location(string $text): ?string
+    {
+        if (preg_match('/(?:address|location|city|based\s+in|العنوان|المدينة)\s*[:\-]\s*([^\n]{3,80})/iu', $text, $m)) {
+            return trim(preg_replace('/\s+/', ' ', $m[1]), " \t,.;");
+        }
+
+        return null;
+    }
+
+    private function section(string $text, string $headingPattern): ?string
+    {
+        $re = '/^\s*' . $headingPattern . '\s*:?\s*$/imu';
+        if (!preg_match($re, $text, $m, PREG_OFFSET_CAPTURE)) {
+            return null;
+        }
+        $rest = substr($text, $m[0][1] + strlen($m[0][0]));
+        $parts = preg_split('/^\s*' . self::HEADINGS . '\s*:?\s*$/imu', $rest, 2);
+
+        return trim($parts[0]) !== '' ? trim($parts[0]) : null;
+    }
+
+    private function summary(string $text): ?string
+    {
+        $body = $this->section($text, '(?:summary|profile|about(?:\s+me)?|objective|career\s+objective|professional\s+summary|نبذة|الملخص)');
+        if (!$body) {
+            return null;
+        }
+        $body = trim(preg_replace('/\s+/', ' ', $body));
+
+        return mb_strlen($body) > 600 ? rtrim(mb_substr($body, 0, 597)) . '...' : $body;
+    }
+
+    /** @return string[] */
+    private function skills(string $text): array
+    {
+        $found = [];
+        foreach (self::SKILLS as $skill) {
+            $quoted = preg_quote($skill, '/');
+            if (preg_match('/(?<![\p{L}\d+#])' . $quoted . '(?![\p{L}\d+#])/iu', $text)) {
+                $found[strtolower($skill)] = $skill;
+            }
+        }
+
+        $body = $this->section($text, '(?:(?:technical|key|core)\s+)?skills|المهارات');
+        if ($body) {
+            foreach (preg_split('/[,;،|•·●▪\n]+/u', $body) as $item) {
+                $item = trim($item, " \t-–—*:.");
+                if ($item !== '' && mb_strlen($item) <= 30 && !preg_match('/[@\/]{2}|^\d+$/', $item)) {
+                    $found[mb_strtolower($item)] ??= $item;
+                }
+            }
+        }
+
+        return array_slice(array_values($found), 0, 30);
+    }
+}
+
+##### AccountProfileController (autofill + cv methods)
+6:use App\Services\CvParser;
+28:    public function show(Request $request): JsonResponse
+33:    public function update(Request $request): JsonResponse
+77:                $derived = CvParser::birthFromNationalNumber($number);
+99:    public function nationalNumber(Request $request): JsonResponse
+104:    public function uploadPhoto(Request $request): JsonResponse
+127:    public function deletePhoto(Request $request): JsonResponse
+136:    public function photo(Request $request)
+149:    public function uploadCv(Request $request): JsonResponse
+182:            'autofill' => $this->suggestions($user->fresh()),
+187:    public function autofill(Request $request): JsonResponse
+193:        return response()->json(['autofill' => $this->suggestions($request->user())]);
+196:    public function downloadCv(Request $request): StreamedResponse
+208:    public function deleteCv(Request $request): JsonResponse
+217:    private function suggestions(User $user): array
+220:        $parser = new CvParser();
+236:    private function payload(User $user): array
+261:    private function allowedKb(int $capKb): int
+268:    private function mb(int $kb): string
+274:    private function iniBytes(string $key): int
+294:    private function rejectFailedUpload(Request $request, string $field): void
+314:    private function forget(?string $path): void
+322:    private function squareJpeg(string $bytes): array
+    public function autofill(Request $request): JsonResponse
+    {
+        if (!$request->user()->cv_path) {
+            throw ValidationException::withMessages(['cv' => ['Upload your CV first.']]);
+        }
+
+        return response()->json(['autofill' => $this->suggestions($request->user())]);
+    }
+
+##### Profile model + migrations
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+
+class Profile extends Model
+{
+    protected $fillable = ['user_id', 'slug', 'is_public', 'data', 'avatar'];
+
+    protected function casts(): array
+    {
+        return [
+            'data' => 'array',
+            'is_public' => 'boolean',
+        ];
+    }
+
+    public function user(): BelongsTo
+    {
+        return $this->belongsTo(User::class);
+    }
+}
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::create('profiles', function (Blueprint $table) {
+            $table->id();
+            $table->foreignId('user_id')->unique()->constrained()->cascadeOnDelete();
+            $table->string('slug')->unique();
+            $table->boolean('is_public')->default(true);
+            $table->json('data')->nullable();
+            $table->longText('avatar')->nullable(); // 512x512 JPEG/PNG/WEBP as a data URL
+            $table->timestamps();
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('profiles');
+    }
+};
+
+##### frontend autofill usage
+jobs-frontend/app/profile-api/[...path]/route.js:7:const ALLOWED = /^(account-)?profile(\/(photo|cv|cv\/autofill|national-number))?$/;
+jobs-frontend/components/profile/ProfileEditor.js:117:    applyAutofill(r.data.autofill);
+jobs-frontend/components/profile/ProfileEditor.js:121:    setBusy('autofill'); say('', '');
+jobs-frontend/components/profile/ProfileEditor.js:122:    const r = await call('/cv/autofill', { method: 'POST' });
+jobs-frontend/components/profile/ProfileEditor.js:125:    applyAutofill(r.data.autofill);
+jobs-frontend/components/profile/ProfileEditor.js:196:        <h2 id="ed-cv">CV and auto-fill</h2>
+jobs-frontend/components/profile/ProfileEditor.js:205:              <button type="button" className="btn btn--ghost" disabled={busy === 'autofill'} onClick={runAutofill}>
+jobs-frontend/components/profile/ProfileEditor.js:206:                {busy === 'autofill' ? 'Reading...' : 'Auto-fill from CV'}
+jobs-frontend/components/profile/AccountPhotoBridge.js:10: * and the same shared photo as /profile. CV upload, auto-fill and the details form are untouched.
+
+##### lib/account-profile.js
+import { api, getToken } from './auth';
+
+/** The signed-in user's full profile (server side), or null. */
+async function getAccountProfileRaw() {
+  const token = await getToken();
+  if (!token) return null;
+  const res = await api('/account-profile', { token });
+  return res.ok ? res.data?.profile ?? null : null;
+}
+
+export { formatDate, initials } from './profile-format';
+
+/* ---- merge in what the user saved on /profile (the profiles table) ---- */
+import { api as __api, getToken as __getToken } from './auth';
+
+async function getSharedProfile() {
+  const token = await __getToken();
+  if (!token) return null;
+  const res = await __api('/profile', { token });
+  return res && res.ok ? res.data?.profile ?? null : null;
+}
+
+function mergeShared(p, shared) {
+  const d = shared?.data || {};
+  const out = { ...p };
+  const used = [];
+
+  for (const [key, label] of [['name', 'name'], ['headline', 'job title'], ['location', 'location'], ['summary', 'about you']]) {
+    if (!out[key] && d[key]) { out[key] = d[key]; used.push(label); }
+  }
+  if ((!out.skills || !out.skills.length) && Array.isArray(d.skills) && d.skills.length) {
+    out.skills = d.skills; used.push('skills');
+  }
+  if (!out.birth_date && d.personal?.birth_date) { out.birth_date = d.personal.birth_date; used.push('birth date'); }
+  if (!out.phone) {
+    const ph = (d.links || []).find((l) => l.type === 'phone' && l.value);
+    if (ph) { out.phone = ph.value; used.push('phone'); }
+  }
+  if (!out.has_photo && shared?.avatar) { out.shared_avatar = shared.avatar; used.push('photo'); }
+  out.from_shared = used;
+  return out;
+}
+
+export async function getProfile(...args) {
+  const base = await getAccountProfileRaw(...args);
+  if (!base || typeof base !== 'object') return base;
+
+  let shared = null;
+  try { shared = await getSharedProfile(); } catch { shared = null; }
+  if (!shared) return base;
+
+  if (base.profile && typeof base.profile === 'object') return { ...base, profile: mergeShared(base.profile, shared) };
+  if (base.data?.profile && typeof base.data.profile === 'object') {
+    return { ...base, data: { ...base.data, profile: mergeShared(base.data.profile, shared) } };
+  }
+  return mergeShared(base, shared);
+}
+
+##### profile-api proxy
+import { NextResponse } from 'next/server';
+import { getToken, SESSION_COOKIE } from '../../../lib/auth';
+
+const API = process.env.API_INTERNAL_URL || 'http://127.0.0.1:8000/api';
+const MAX_BODY = 6 * 1024 * 1024;
+// Only the profile endpoints are reachable through this proxy.
+const ALLOWED = /^(account-)?profile(\/(photo|cv|cv\/autofill|national-number))?$/;
+
+/**
+ * Browser code calls /profile-api/profile/...; this adds the Bearer token from the httpOnly
+ * session cookie and forwards the raw request (multipart uploads included) to Laravel.
+ */
+async function handler(request, { params }) {
+  const { path } = await params;
+  const rel = path.join('/');
+  if (!ALLOWED.test(rel)) return NextResponse.json({ message: 'Not found.' }, { status: 404 });
+
+  const token = await getToken();
+  if (!token) return NextResponse.json({ message: 'Please log in again.' }, { status: 401 });
+
+  const mutating = request.method !== 'GET' && request.method !== 'HEAD';
+  if (mutating) {
+    // Same-site only: the Origin of a state-changing request must be this site.
+    const origin = request.headers.get('origin');
+    if (origin) {
+      let host = '';
+      try { host = new URL(origin).host; } catch {}
+      if (host !== request.headers.get('host')) return NextResponse.json({ message: 'Forbidden.' }, { status: 403 });
+    }
+  }
+
+  const headers = { Accept: 'application/json', Authorization: `Bearer ${token}` };
+  let body;
+  if (mutating) {
+    const declared = Number(request.headers.get('content-length') || 0);
+    if (declared > MAX_BODY) return NextResponse.json({ message: 'That file is too large.' }, { status: 413 });
+    body = await request.arrayBuffer();
+    if (body.byteLength > MAX_BODY) return NextResponse.json({ message: 'That file is too large.' }, { status: 413 });
+    const type = request.headers.get('content-type');
+    if (type) headers['Content-Type'] = type; // keeps the multipart boundary
+  }
+
+  const upstream = await fetch(`${API}/${rel}${request.nextUrl.search}`, {
+    method: request.method,
+    headers,
+    body,
+    cache: 'no-store',
+  }).catch(() => null);
+
+  if (!upstream) return NextResponse.json({ message: 'The service is unreachable.' }, { status: 502 });
+
+  const out = new Headers();
+  for (const name of ['content-type', 'content-disposition', 'cache-control']) {
+    const value = upstream.headers.get(name);
+    if (value) out.set(name, value);
+  }
+  out.set('X-Content-Type-Options', 'nosniff');
+
+  const res = new NextResponse(upstream.status === 204 ? null : await upstream.arrayBuffer(), { status: upstream.status, headers: out });
+  if (upstream.status === 401) res.cookies.delete(SESSION_COOKIE);
+  return res;
+}
+
+export { handler as GET, handler as POST, handler as PUT, handler as DELETE };
+
+##### ProfileEditor.js
+"use client";
+
+import { useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import Avatar from './Avatar';
+
+const API = '/profile-api/account-profile';
+const MAX_PHOTO = 3 * 1024 * 1024;
+const MAX_CV = 5 * 1024 * 1024;
+const LABELS = {
+  name: 'name', phone: 'phone', headline: 'headline', location: 'location', summary: 'summary',
+  skills: 'skills', birth_date: 'birth date', national_number: 'national number',
+};
+
+async function call(path, options = {}) {
+  try {
+    const res = await fetch(`${API}${path}`, { credentials: 'same-origin', ...options });
+    if (res.status === 401) { window.location.assign('/login?next=%2Faccount%2Fprofile'); return { ok: false, errors: {}, message: '' }; }
+    const data = await res.json().catch(() => null);
+    if (res.ok) return { ok: true, data };
+    const errors = {};
+    for (const [key, value] of Object.entries(data?.errors ?? {})) errors[key] = Array.isArray(value) ? value[0] : String(value);
+    const message = res.status === 413
+      ? 'That file is too large.'
+      : Object.values(errors)[0] || data?.message || 'Something went wrong. Please try again.';
+    return { ok: false, errors, message };
+  } catch {
+    return { ok: false, errors: {}, message: 'Network problem. Check your connection and try again.' };
+  }
+}
+
+const toForm = (p) => ({
+  name: p.name || '',
+  phone: p.phone || '',
+  headline: p.headline || '',
+  location: p.location || '',
+  summary: p.summary || '',
+  skills: (p.skills || []).join(', '),
+  birth_date: p.birth_date || '',
+  national_number: '',
+});
+
+const splitSkills = (text) => text.split(/[,\n;،]+/).map((s) => s.trim()).filter(Boolean);
+
+export default function ProfileEditor({ initial }) {
+  const router = useRouter();
+  const [profile, setProfile] = useState(initial);
+  const [form, setForm] = useState(() => toForm(initial));
+  const [clearNumber, setClearNumber] = useState(false);
+  const [overwrite, setOverwrite] = useState(false);
+  const [errors, setErrors] = useState({});
+  const [notice, setNotice] = useState({ kind: '', text: '' });
+  const [busy, setBusy] = useState('');
+  const photoInput = useRef(null);
+  const cvInput = useRef(null);
+
+  const say = (kind, text) => setNotice({ kind, text });
+  const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
+
+  /** Put CV guesses into the form. Empty fields only, unless "overwrite" is ticked. Nothing is saved yet. */
+  function applyAutofill(auto, force = overwrite) {
+    if (!auto?.readable) {
+      say('warn', 'We could not read text from this CV (it may be a scanned image). Fill the fields by hand.');
+      return;
+    }
+    const fields = auto.fields || {};
+    const filled = [];
+    const next = { ...form };
+    for (const key of ['name', 'phone', 'headline', 'location', 'summary', 'birth_date', 'national_number']) {
+      const guess = fields[key];
+      if (!guess) continue;
+      const has = key === 'national_number' ? profile.has_national_number && !clearNumber : Boolean(form[key]);
+      if (!has || force) { next[key] = guess; filled.push(LABELS[key]); }
+    }
+    if (fields.skills?.length) {
+      const existing = splitSkills(form.skills);
+      const seen = new Set(existing.map((s) => s.toLowerCase()));
+      const added = fields.skills.filter((s) => !seen.has(s.toLowerCase()));
+      if (added.length) { next.skills = [...existing, ...added].join(', '); filled.push(LABELS.skills); }
+    }
+    setForm(next);
+    say('ok', filled.length
+      ? `Filled in from your CV: ${filled.join(', ')}. Review it, then press Save.`
+      : 'Nothing new was found in your CV.');
+  }
+
+  async function uploadPhoto(file) {
+    if (!file) return;
+    if (!/^image\/(jpeg|png|webp)$/.test(file.type)) return say('err', 'Use a JPG, PNG or WebP image.');
+    if (file.size > MAX_PHOTO) return say('err', 'The photo must be 3 MB or smaller.');
+    setBusy('photo'); say('', '');
+    const body = new FormData(); body.append('photo', file);
+    const r = await call('/photo', { method: 'POST', body });
+    setBusy('');
+    if (!r.ok) return r.message && say('err', r.message);
+    setProfile(r.data.profile); say('ok', 'Photo updated.'); router.refresh();
+  }
+
+  async function removePhoto() {
+    setBusy('photo');
+    const r = await call('/photo', { method: 'DELETE' });
+    setBusy('');
+    if (!r.ok) return r.message && say('err', r.message);
+    setProfile(r.data.profile); say('ok', 'Photo removed.'); router.refresh();
+  }
+
+  async function uploadCv(file) {
+    if (!file) return;
+    if (!/\.(pdf|docx)$/i.test(file.name)) return say('err', 'Upload your CV as a PDF or DOCX file.');
+    if (file.size > MAX_CV) return say('err', 'The CV must be 5 MB or smaller.');
+    setBusy('cv'); say('', '');
+    const body = new FormData(); body.append('cv', file);
+    const r = await call('/cv', { method: 'POST', body });
+    setBusy('');
+    if (!r.ok) return r.message && say('err', r.message);
+    setProfile(r.data.profile); router.refresh();
+    applyAutofill(r.data.autofill);
+  }
+
+  async function runAutofill() {
+    setBusy('autofill'); say('', '');
+    const r = await call('/cv/autofill', { method: 'POST' });
+    setBusy('');
+    if (!r.ok) return r.message && say('err', r.message);
+    applyAutofill(r.data.autofill);
+  }
+
+  async function removeCv() {
+    setBusy('cv');
+    const r = await call('/cv', { method: 'DELETE' });
+    setBusy('');
+    if (!r.ok) return r.message && say('err', r.message);
+    setProfile(r.data.profile); say('ok', 'CV removed.'); router.refresh();
+  }
+
+  async function save(e) {
+    e.preventDefault();
+    setBusy('save'); setErrors({}); say('', '');
+    const body = {
+      name: form.name,
+      phone: form.phone,
+      headline: form.headline,
+      location: form.location,
+      summary: form.summary,
+      skills: splitSkills(form.skills),
+      birth_date: form.birth_date || null,
+    };
+    if (clearNumber) body.clear_national_number = true;
+    else if (form.national_number.trim()) body.national_number = form.national_number;
+
+    const r = await call('', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    setBusy('');
+    if (!r.ok) { setErrors(r.errors); return r.message && say('err', r.message); }
+    setProfile(r.data.profile);
+    setForm(toForm(r.data.profile));
+    setClearNumber(false);
+    say('ok', 'Profile saved.');
+    router.refresh();
+  }
+
+  const field = (id, label, props = {}, hint) => (
+    <div className="fld">
+      <label htmlFor={id}>{label}</label>
+      {props.as === 'textarea' ? (
+        <textarea id={id} name={id} rows={4} maxLength={2000} value={form[id]} onChange={set(id)} aria-invalid={errors[id] ? 'true' : undefined} />
+      ) : (
+        <input id={id} name={id} value={form[id]} onChange={set(id)} aria-invalid={errors[id] ? 'true' : undefined} {...props} />
+      )}
+      {errors[id] ? <p className="err">{errors[id]}</p> : hint ? <p className="hint">{hint}</p> : null}
+    </div>
+  );
+
+  return (
+    <div className="pf-editor">
+      <div className={`pf-notice ${notice.kind ? `pf-notice--${notice.kind}` : ''}`} role="status" aria-live="polite">{notice.text}</div>
+      {profile.from_shared?.length > 0 && (
+        <p className="hint">Pre-filled from your public profile: {profile.from_shared.join(', ')}. Press Save to keep them here.</p>
+      )}
+
+      <section className="pf-card" aria-labelledby="ed-photo">
+        <h2 id="ed-photo">Photo</h2>
+        <div className="pf-photo">
+          <Avatar profile={profile} size={112} />
+          <div className="pf-photo__btns">
+            <input ref={photoInput} type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(e) => { uploadPhoto(e.target.files?.[0]); e.target.value = ''; }} />
+            <button type="button" className="btn btn--primary" disabled={busy === 'photo'} onClick={() => photoInput.current?.click()}>
+              {busy === 'photo' ? 'Uploading...' : profile.has_photo ? 'Change photo' : 'Upload photo'}
+            </button>
+            {profile.has_photo && <button type="button" className="btn btn--ghost" disabled={busy === 'photo'} onClick={removePhoto}>Remove</button>}
+            <p className="hint">JPG, PNG or WebP, up to 3 MB. It is cropped to a square.</p>
+          </div>
+        </div>
+      </section>
+
+      <section className="pf-card" aria-labelledby="ed-cv">
+        <h2 id="ed-cv">CV and auto-fill</h2>
+        {profile.has_cv && <p className="pf-cv__name">{profile.cv_name}</p>}
+        <input ref={cvInput} type="file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden onChange={(e) => { uploadCv(e.target.files?.[0]); e.target.value = ''; }} />
+        <div className="pf-actions pf-actions--tight">
+          <button type="button" className="btn btn--primary" disabled={busy === 'cv'} onClick={() => cvInput.current?.click()}>
+            {busy === 'cv' ? 'Uploading...' : profile.has_cv ? 'Replace CV' : 'Upload CV'}
+          </button>
+          {profile.has_cv && (
+            <>
+              <button type="button" className="btn btn--ghost" disabled={busy === 'autofill'} onClick={runAutofill}>
+                {busy === 'autofill' ? 'Reading...' : 'Auto-fill from CV'}
+              </button>
+              <a className="btn btn--ghost" href="/profile-api/account-profile/cv" download>Download</a>
+              <button type="button" className="btn btn--ghost" disabled={busy === 'cv'} onClick={removeCv}>Remove</button>
+            </>
+          )}
+        </div>
+        <label className="pf-check">
+          <input type="checkbox" checked={overwrite} onChange={(e) => setOverwrite(e.target.checked)} />
+          Replace fields I already filled in
+        </label>
+        <p className="hint">PDF or DOCX, up to 5 MB. We read your CV on our server to suggest answers. Nothing is saved until you press Save.</p>
+      </section>
+
+      <form className="pf-card pf-form" onSubmit={save} noValidate aria-labelledby="ed-details">
+        <h2 id="ed-details">Your details</h2>
+        {field('name', 'Full name', { autoComplete: 'name', maxLength: 80, required: true })}
+        {field('headline', 'Job title', { maxLength: 120, placeholder: 'e.g. Laravel developer' })}
+        {field('phone', 'Phone', { type: 'tel', inputMode: 'tel', autoComplete: 'tel', maxLength: 32, dir: 'ltr' })}
+        {field('location', 'Location', { autoComplete: 'address-level2', maxLength: 120, placeholder: 'City, Country' })}
+        {field('birth_date', 'Birth date', { type: 'date', autoComplete: 'bday', max: new Date().toISOString().slice(0, 10) })}
+
+        <div className="fld">
+          <label htmlFor="national_number">National number</label>
+          <input
+            id="national_number" name="national_number" inputMode="numeric" autoComplete="off" maxLength={24} dir="ltr"
+            value={form.national_number} onChange={set('national_number')} disabled={clearNumber}
+            placeholder={profile.has_national_number ? `Saved: ${profile.national_number_masked}. Type to replace.` : '14 digits'}
+            aria-invalid={errors.national_number ? 'true' : undefined}
+          />
+          {errors.national_number ? <p className="err">{errors.national_number}</p> : <p className="hint">Stored encrypted and shown masked. A valid 14-digit number also fills your birth date.</p>}
+          {profile.has_national_number && (
+            <label className="pf-check">
+              <input type="checkbox" checked={clearNumber} onChange={(e) => setClearNumber(e.target.checked)} />
+              Remove my saved national number
+            </label>
+          )}
+        </div>
+
+        {field('skills', 'Skills', { maxLength: 800, placeholder: 'PHP, Laravel, SQL' }, 'Separate skills with commas.')}
+        {field('summary', 'About you', { as: 'textarea' })}
+
+        <button type="submit" className="auth-submit" disabled={busy === 'save'}>{busy === 'save' ? 'Saving...' : 'Save profile'}</button>
+      </form>
+    </div>
+  );
+}
+
+##### package.json (frontend)
+    "next": "16.4.6",
+    "react": "19.3.0",
+    "react-dom": "19.3.0"
